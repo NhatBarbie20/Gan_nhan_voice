@@ -1,0 +1,24 @@
+# Office temp files
+~$*.docx
+~$*.xlsx
+
+# Editor / OS
+.vscode/
+Thumbs.db
+.DS_Store
+
+# Secrets
+.env
+.env.*
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Audio data (lưu ngoài repo)
+*.wav
+*.mp3
+*.flac
+*.m4a
+data/
