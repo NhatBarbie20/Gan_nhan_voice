@@ -1,0 +1,43 @@
+# Local on-premise model configuration (no external API calls)
+# Weights must be pre-downloaded to local_path before running PIPELINE_MODE=local
+
+models:
+  - kind: vad
+    name: silero-vad
+    version: "5.1"
+    license: MIT
+    enabled: true
+    local_path: /models/vad/silero_vad.jit
+    cpu_threads: 2
+
+  - kind: diar
+    name: pyannote-community-1
+    version: "3.1"
+    license: MIT (gated weights — pre-downloaded offline)
+    enabled: true
+    local_path: /models/diar/pyannote-community-1
+    cpu_threads: 4
+
+  - kind: asr
+    name: asr-cpu-int8-tbd
+    version: "0.1"
+    license: TBD (finalize after benchmark task B5)
+    enabled: true
+    local_path: /models/asr/selected-int8
+    cpu_threads: 8
+
+  - kind: llm
+    name: internal-form-llm
+    version: "1.0"
+    license: Internal
+    enabled: true
+    local_path: http://localhost:8080/v1
+    cpu_threads: 0
+
+  - kind: tts
+    name: internal-tts
+    version: "0.1"
+    license: Internal
+    enabled: false
+    local_path: /models/tts/internal-tts
+    cpu_threads: 0

@@ -1,0 +1,663 @@
+openapi: 3.1.0
+info:
+  title: VoiceLabel Studio API
+  version: 0.1.0
+  description: >
+    Hợp đồng REST/JSON cho công cụ gán nhãn giọng nói on-premise (STT, Diarization, TTS v1.1).
+    Ưu tiên đặc tả v3.docx khi có xung đột với v1.0_spec_plan.md.
+servers:
+  - url: http://localhost:8000/api/v1
+    description: Local development API
+security:
+  - bearerAuth: []
+tags:
+  - name: auth
+  - name: users
+  - name: models
+  - name: projects
+  - name: audio
+  - name: segments
+  - name: tasks
+  - name: reviews
+  - name: exports
+  - name: audit
+  - name: tts
+
+paths:
+  /auth/login:
+    post:
+      tags: [auth]
+      security: []
+      summary: Đăng nhập bằng email và mật khẩu
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Token pair
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/refresh:
+    post:
+      tags: [auth]
+      security: []
+      summary: Làm mới access token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token: { type: string }
+      responses:
+        '200':
+          description: New access token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+
+  /users:
+    get:
+      tags: [users]
+      summary: Danh sách tài khoản (Super admin)
+      responses:
+        '200': { description: List of users }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [users]
+      summary: Tạo tài khoản (Super admin)
+      responses:
+        '201': { description: Created }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /users/{user_id}:
+    patch:
+      tags: [users]
+      summary: Cập nhật / khóa tài khoản (Super admin)
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200': { description: Updated }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /models:
+    get:
+      tags: [models]
+      summary: Danh sách model cục bộ (VAD/Diar/ASR/LLM/TTS)
+      responses:
+        '200': { description: Model list }
+    patch:
+      tags: [models]
+      summary: Bật/tắt model & cấu hình CPU threads (Super admin)
+      responses:
+        '200': { description: Updated }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /projects:
+    get:
+      tags: [projects]
+      summary: Danh sách project theo quyền
+      responses:
+        '200':
+          description: Project list
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Project' }
+    post:
+      tags: [projects]
+      summary: Tạo project (Super admin / Admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectCreate'
+      responses:
+        '201':
+          description: Created project
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Project' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /projects/{project_id}:
+    patch:
+      tags: [projects]
+      summary: Cập nhật label_schema, cut_params, review_sampling, model_config
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectUpdate'
+      responses:
+        '200': { description: Updated }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /projects/{project_id}/members:
+    get:
+      tags: [projects]
+      summary: Thành viên và vai trò của project
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      responses:
+        '200': { description: Member list }
+    post:
+      tags: [projects]
+      summary: Thêm thành viên vào project
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      responses:
+        '201': { description: Added }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /projects/{project_id}/members/{user_id}:
+    delete:
+      tags: [projects]
+      summary: Gỡ thành viên khỏi project
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '204': { description: Deleted }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /projects/{project_id}/audio:
+    get:
+      tags: [audio]
+      summary: Danh sách file audio trong project
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      responses:
+        '200': { description: Audio list }
+    post:
+      tags: [audio]
+      summary: Upload audio (WAV/MP3/M4A) kèm transcript cũ tùy chọn
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      responses:
+        '201': { description: Upload accepted, pipeline queued }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /projects/{project_id}/stats:
+    get:
+      tags: [projects]
+      summary: Số liệu Dashboard theo vai trò
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      responses:
+        '200': { description: Stats payload }
+
+  /projects/{project_id}/audit-logs:
+    get:
+      tags: [audit]
+      summary: Audit log theo project
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      responses:
+        '200': { description: Audit entries }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /audio/{audio_id}/media:
+    get:
+      tags: [audio]
+      summary: Lấy presigned URL nghe audio + peaks (hết hạn 15 phút)
+      parameters:
+        - $ref: '#/components/parameters/AudioId'
+      responses:
+        '200':
+          description: Media URLs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  audio_url: { type: string }
+                  peaks_url: { type: string }
+                  expires_in_s: { type: integer, example: 900 }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /audio/{audio_id}/transcripts:import:
+    post:
+      tags: [audio]
+      summary: Import transcript cũ (JSON/CTM/SRT) với source=asr_import
+      parameters:
+        - $ref: '#/components/parameters/AudioId'
+      responses:
+        '200': { description: Imported }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /audio/{audio_id}/pipeline:rerun:
+    post:
+      tags: [audio]
+      summary: Chạy lại một bước pipeline (chặn bước vad nếu file đã có người sửa)
+      parameters:
+        - $ref: '#/components/parameters/AudioId'
+        - name: step
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [normalize, vad, diarization, asr, llm, classify]
+      responses:
+        '202': { description: Job queued }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /audio/{audio_id}/speakers:
+    get:
+      tags: [audio]
+      summary: Danh sách speaker trong file
+      parameters:
+        - $ref: '#/components/parameters/AudioId'
+      responses:
+        '200': { description: Speaker list }
+
+  /audio/{audio_id}/speakers/{label}:
+    patch:
+      tags: [audio]
+      summary: Gán role và nối speaker toàn cục (v1.1)
+      parameters:
+        - $ref: '#/components/parameters/AudioId'
+        - name: label
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role: { type: string }
+                speaker_id: { type: string, nullable: true }
+      responses:
+        '200': { description: Updated }
+
+  /audio/{audio_id}/segments:
+    get:
+      tags: [segments]
+      summary: Danh sách đoạn của file (kèm bản ASR, LLM, hiện tại)
+      parameters:
+        - $ref: '#/components/parameters/AudioId'
+      responses:
+        '200':
+          description: Segment list
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Segment' }
+    post:
+      tags: [segments]
+      summary: Tạo đoạn mới từ vùng chọn trên waveform (vùng VAD bỏ sót)
+      parameters:
+        - $ref: '#/components/parameters/AudioId'
+      responses:
+        '201': { description: Created segment in editing state }
+
+  /audio/{audio_id}:submit:
+    post:
+      tags: [audio]
+      summary: Annotator nộp file; hệ thống lấy mẫu duyệt theo màu & tạo review tasks
+      parameters:
+        - $ref: '#/components/parameters/AudioId'
+      responses:
+        '200': { description: Submitted & sampled }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /segments/{segment_id}:
+    patch:
+      tags: [segments]
+      summary: Cập nhật biên, speaker, tag, note, hoặc đánh dấu discarded
+      parameters:
+        - $ref: '#/components/parameters/SegmentId'
+      responses:
+        '200': { description: Updated }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /segments/{segment_id}/draft:
+    put:
+      tags: [segments]
+      summary: Tự lưu nháp ghi đè (mỗi 10 giây, bảng transcript_drafts)
+      parameters:
+        - $ref: '#/components/parameters/SegmentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DraftRequest'
+      responses:
+        '200': { description: Draft saved }
+
+  /segments/{segment_id}/transcript:
+    put:
+      tags: [segments]
+      summary: Lưu bản sửa (append dòng mới vào transcripts; kiểm tra version)
+      parameters:
+        - $ref: '#/components/parameters/SegmentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TranscriptSaveRequest'
+      responses:
+        '200': { description: Saved }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /segments/{segment_id}/verdict:
+    post:
+      tags: [segments]
+      summary: Chấm Đúng/Sai bản ASR kèm loại lỗi (theo quy tắc nút Đúng của v3)
+      parameters:
+        - $ref: '#/components/parameters/SegmentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerdictRequest'
+      responses:
+        '200': { description: Verdict recorded }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /segments/{segment_id}:split:
+    post:
+      tags: [segments]
+      summary: Tách đoạn tại vị trí thời gian/text; sinh 2 đoạn mới ở editing
+      parameters:
+        - $ref: '#/components/parameters/SegmentId'
+      responses:
+        '200': { description: Split result }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /segments:merge:
+    post:
+      tags: [segments]
+      summary: Ghép 2+ đoạn cùng speaker (chặn khác speaker; cảnh báo > 20s)
+      responses:
+        '200': { description: Merged segment }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /segments/{segment_id}:reopen:
+    post:
+      tags: [segments]
+      summary: Admin mở khóa đoạn approved/accepted về editing
+      parameters:
+        - $ref: '#/components/parameters/SegmentId'
+      responses:
+        '200': { description: Reopened }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /tasks/me:
+    get:
+      tags: [tasks]
+      summary: Hàng đợi việc được giao và lịch sử của tôi
+      responses:
+        '200': { description: Tasks list }
+
+  /tasks:
+    post:
+      tags: [tasks]
+      summary: Admin giao file annotate cho Annotator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskCreate'
+      responses:
+        '201': { description: Task created }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /reviews:
+    post:
+      tags: [reviews]
+      summary: Approve hoặc Reject kèm lý do (chặn tự duyệt; ngưỡng Reject 20%)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewCreate'
+      responses:
+        '201': { description: Review recorded }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /exports:
+    post:
+      tags: [exports]
+      summary: Tạo snapshot export (stt/rttm/asr_eval/tts)
+      responses:
+        '201': { description: Export job created }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /exports/{export_id}:
+    get:
+      tags: [exports]
+      summary: Xem manifest và tải export
+      parameters:
+        - name: export_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Export metadata & presigned URL }
+
+  /tts/eval-sets:
+    post:
+      tags: [tts]
+      summary: (v1.1) Tạo bộ câu kiểm tra TTS
+      responses:
+        '201': { description: Created }
+        '501': { description: Deferred to v1.1 }
+
+  /tts/ratings:
+    post:
+      tags: [tts]
+      summary: (v1.1) Lưu điểm MOS 1-5 và lựa chọn A/B
+      responses:
+        '201': { description: Created }
+        '501': { description: Deferred to v1.1 }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    ProjectId:
+      name: project_id
+      in: path
+      required: true
+      schema: { type: string }
+    UserId:
+      name: user_id
+      in: path
+      required: true
+      schema: { type: string }
+    AudioId:
+      name: audio_id
+      in: path
+      required: true
+      schema: { type: string }
+    SegmentId:
+      name: segment_id
+      in: path
+      required: true
+      schema: { type: string }
+
+  responses:
+    Unauthorized:
+      description: Chưa xác thực hoặc token hết hạn
+    Forbidden:
+      description: Không đủ quyền (RBAC / tự duyệt / không được giao file)
+    Conflict:
+      description: Xung đột phiên bản (stale segment version), khác speaker khi ghép, hoặc chạy lại VAD trên file đã sửa
+
+  schemas:
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string }
+
+    TokenResponse:
+      type: object
+      required: [access_token, refresh_token, token_type]
+      properties:
+        access_token: { type: string }
+        refresh_token: { type: string }
+        token_type: { type: string, example: bearer }
+
+    Project:
+      type: object
+      required: [id, name, purposes]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        purposes:
+          type: array
+          items: { type: string, enum: [stt, diar, tts] }
+        label_schema: { type: object, additionalProperties: true }
+        cut_params: { type: object, additionalProperties: true }
+        review_sampling: { type: object, additionalProperties: true }
+        model_config: { type: object, additionalProperties: true }
+        guideline_url: { type: string, nullable: true }
+
+    ProjectCreate:
+      type: object
+      required: [name, purposes]
+      properties:
+        name: { type: string }
+        purposes:
+          type: array
+          items: { type: string, enum: [stt, diar, tts] }
+        label_schema: { type: object, additionalProperties: true }
+        cut_params: { type: object, additionalProperties: true }
+        review_sampling: { type: object, additionalProperties: true }
+        model_config: { type: object, additionalProperties: true }
+        guideline_url: { type: string, nullable: true }
+
+    ProjectUpdate:
+      type: object
+      properties:
+        name: { type: string }
+        label_schema: { type: object, additionalProperties: true }
+        cut_params: { type: object, additionalProperties: true }
+        review_sampling: { type: object, additionalProperties: true }
+        model_config: { type: object, additionalProperties: true }
+        guideline_url: { type: string, nullable: true }
+
+    WordTiming:
+      type: object
+      required: [w, s, e, p]
+      properties:
+        w: { type: string }
+        s: { type: number }
+        e: { type: number }
+        p: { type: number }
+
+    Segment:
+      type: object
+      required: [id, audio_id, start_ms, end_ms, status, priority, version]
+      properties:
+        id: { type: string }
+        audio_id: { type: string }
+        channel: { type: integer }
+        speaker_local: { type: string, nullable: true }
+        role: { type: string, nullable: true }
+        vad_start_ms: { type: integer }
+        vad_end_ms: { type: integer }
+        start_ms: { type: integer }
+        end_ms: { type: integer }
+        status:
+          type: string
+          enum: [pending, todo, editing, in_review, accepted, approved, discarded]
+        priority:
+          type: string
+          enum: [red, yellow, green]
+        overlap: { type: boolean }
+        tags:
+          type: array
+          items: { type: string }
+        asr_text: { type: string, nullable: true }
+        llm_text: { type: string, nullable: true }
+        current_text: { type: string, nullable: true }
+        text_spoken: { type: string, nullable: true }
+        words:
+          type: array
+          items: { $ref: '#/components/schemas/WordTiming' }
+        version: { type: integer }
+        work_ms: { type: integer }
+
+    DraftRequest:
+      type: object
+      required: [text]
+      properties:
+        text: { type: string }
+        text_spoken: { type: string, nullable: true }
+
+    TranscriptSaveRequest:
+      type: object
+      required: [text, version]
+      properties:
+        text: { type: string }
+        text_spoken: { type: string, nullable: true }
+        version: { type: integer }
+        work_ms: { type: integer, default: 0 }
+
+    VerdictRequest:
+      type: object
+      required: [verdict, version]
+      properties:
+        verdict: { type: string, enum: [correct, incorrect] }
+        error_types:
+          type: array
+          items:
+            type: string
+            enum: [sai_tu, thieu_tu, thua_tu, sai_dau_thanh, sai_phu_am, sai_ten_rieng]
+        text: { type: string, nullable: true }
+        text_spoken: { type: string, nullable: true }
+        version: { type: integer }
+        work_ms: { type: integer, default: 0 }
+
+    TaskCreate:
+      type: object
+      required: [project_id, audio_id, assignee_id, type]
+      properties:
+        project_id: { type: string }
+        audio_id: { type: string }
+        assignee_id: { type: string }
+        type: { type: string, enum: [annotate, review] }
+        due_at: { type: string, format: date-time, nullable: true }
+
+    ReviewCreate:
+      type: object
+      required: [segment_id, decision]
+      properties:
+        segment_id: { type: string }
+        decision: { type: string, enum: [approve, reject] }
+        reason: { type: string, nullable: true }

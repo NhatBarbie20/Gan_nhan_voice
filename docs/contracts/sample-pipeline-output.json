@@ -1,0 +1,156 @@
+{
+  "audio_id": "aud_0042",
+  "duration_s": 380.4,
+  "sample_rate": 16000,
+  "channels": 1,
+  "snr_db": 24.1,
+  "uri_16k": ["s3://audio/aud_0042/16k.wav"],
+  "peaks_uri": "s3://audio/aud_0042/peaks.json",
+  "segments": [
+    {
+      "channel": 0,
+      "speaker_local": "SPK_1",
+      "overlap": false,
+      "vad_start_ms": 100150,
+      "vad_end_ms": 104850,
+      "start_ms": 100000,
+      "end_ms": 105000,
+      "asr": {
+        "text": "chào anh hôm nay anh thấy trong người thế nào",
+        "words": [
+          { "w": "chào", "s": 100.18, "e": 100.42, "p": 0.96 },
+          { "w": "anh", "s": 100.43, "e": 100.68, "p": 0.95 },
+          { "w": "hôm", "s": 100.72, "e": 100.98, "p": 0.94 },
+          { "w": "nay", "s": 100.99, "e": 101.21, "p": 0.93 },
+          { "w": "anh", "s": 101.30, "e": 101.55, "p": 0.91 },
+          { "w": "thấy", "s": 101.56, "e": 101.84, "p": 0.92 },
+          { "w": "trong", "s": 101.85, "e": 102.12, "p": 0.89 },
+          { "w": "người", "s": 102.13, "e": 102.45, "p": 0.90 },
+          { "w": "thế", "s": 102.46, "e": 102.72, "p": 0.94 },
+          { "w": "nào", "s": 102.73, "e": 103.05, "p": 0.95 }
+        ],
+        "aligned_by": "asr",
+        "model_version": "asr-stub-int8@0.1"
+      },
+      "llm": {
+        "text": "Chào anh, hôm nay anh thấy trong người thế nào?",
+        "text_spoken": "chào anh hôm nay anh thấy trong người thế nào",
+        "rejected": false,
+        "wer_vs_asr": 0.0,
+        "model_version": "llm-stub@0.1"
+      },
+      "priority": "green",
+      "snr_db": 26.8
+    },
+    {
+      "channel": 0,
+      "speaker_local": "SPK_2",
+      "overlap": false,
+      "vad_start_ms": 105480,
+      "vad_end_ms": 112020,
+      "start_ms": 105330,
+      "end_ms": 112170,
+      "asr": {
+        "text": "anh đau từ ngày mười năm tháng ba phải không",
+        "words": [
+          { "w": "anh", "s": 105.50, "e": 105.71, "p": 0.93 },
+          { "w": "đau", "s": 105.72, "e": 106.01, "p": 0.92 },
+          { "w": "từ", "s": 106.02, "e": 106.25, "p": 0.91 },
+          { "w": "ngày", "s": 106.26, "e": 106.58, "p": 0.88 },
+          { "w": "mười", "s": 106.60, "e": 106.92, "p": 0.79 },
+          { "w": "năm", "s": 106.93, "e": 107.25, "p": 0.41 },
+          { "w": "tháng", "s": 107.26, "e": 107.60, "p": 0.94 },
+          { "w": "ba", "s": 107.61, "e": 107.90, "p": 0.92 },
+          { "w": "phải", "s": 107.92, "e": 108.22, "p": 0.90 },
+          { "w": "không", "s": 108.23, "e": 108.55, "p": 0.96 }
+        ],
+        "aligned_by": "asr",
+        "model_version": "asr-stub-int8@0.1"
+      },
+      "llm": {
+        "text": "Anh đau từ ngày 15/3 phải không?",
+        "text_spoken": "anh đau từ ngày mười lăm tháng ba phải không",
+        "rejected": false,
+        "wer_vs_asr": 0.1,
+        "model_version": "llm-stub@0.1"
+      },
+      "priority": "yellow",
+      "snr_db": 24.1
+    },
+    {
+      "channel": 0,
+      "speaker_local": "SPK_1",
+      "overlap": true,
+      "vad_start_ms": 112600,
+      "vad_end_ms": 115200,
+      "start_ms": 112450,
+      "end_ms": 115350,
+      "asr": {
+        "text": "vâng đúng rồi em uống paracetamol năm trăm",
+        "words": [
+          { "w": "vâng", "s": 112.62, "e": 112.90, "p": 0.85 },
+          { "w": "đúng", "s": 112.91, "e": 113.18, "p": 0.78 },
+          { "w": "rồi", "s": 113.19, "e": 113.45, "p": 0.72 },
+          { "w": "em", "s": 113.50, "e": 113.70, "p": 0.65 },
+          { "w": "uống", "s": 113.71, "e": 114.00, "p": 0.62 },
+          { "w": "paracetamol", "s": 114.01, "e": 114.65, "p": 0.34 },
+          { "w": "năm", "s": 114.66, "e": 114.88, "p": 0.52 },
+          { "w": "trăm", "s": 114.89, "e": 115.16, "p": 0.48 }
+        ],
+        "aligned_by": "asr",
+        "model_version": "asr-stub-int8@0.1"
+      },
+      "llm": {
+        "text": "Vâng đúng rồi, em uống paracetamol 500.",
+        "text_spoken": "vâng đúng rồi em uống paracetamol năm trăm",
+        "rejected": false,
+        "wer_vs_asr": 0.0,
+        "model_version": "llm-stub@0.1"
+      },
+      "priority": "red",
+      "snr_db": 9.4
+    },
+    {
+      "channel": 0,
+      "speaker_local": "SPK_2",
+      "overlap": false,
+      "vad_start_ms": 116000,
+      "vad_end_ms": 122100,
+      "start_ms": 115850,
+      "end_ms": 122250,
+      "asr": {
+        "text": "một ngày mấy viên và uống trước hay sau ăn",
+        "words": [
+          { "w": "một", "s": 116.05, "e": 116.30, "p": 0.91 },
+          { "w": "ngày", "s": 116.31, "e": 116.60, "p": 0.92 },
+          { "w": "mấy", "s": 116.61, "e": 116.85, "p": 0.89 },
+          { "w": "viên", "s": 116.86, "e": 117.20, "p": 0.90 },
+          { "w": "và", "s": 117.25, "e": 117.45, "p": 0.93 },
+          { "w": "uống", "s": 117.46, "e": 117.75, "p": 0.88 },
+          { "w": "trước", "s": 117.76, "e": 118.10, "p": 0.94 },
+          { "w": "hay", "s": 118.11, "e": 118.35, "p": 0.92 },
+          { "w": "sau", "s": 118.36, "e": 118.62, "p": 0.91 },
+          { "w": "ăn", "s": 118.63, "e": 118.95, "p": 0.93 }
+        ],
+        "aligned_by": "asr",
+        "model_version": "asr-stub-int8@0.1"
+      },
+      "llm": {
+        "text": "Một ngày mấy viên và uống trước hay sau ăn?",
+        "text_spoken": "một ngày mấy viên và uống trước hay sau ăn",
+        "rejected": false,
+        "wer_vs_asr": 0.0,
+        "model_version": "llm-stub@0.1"
+      },
+      "priority": "green",
+      "snr_db": 25.0
+    }
+  ],
+  "overlap_regions": [
+    {
+      "start_ms": 112600,
+      "end_ms": 113450,
+      "speakers": ["SPK_1", "SPK_2"]
+    }
+  ]
+}
