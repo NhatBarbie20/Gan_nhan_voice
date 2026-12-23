@@ -4,6 +4,7 @@
 
 # Editor / OS
 .vscode/
+.serena/
 Thumbs.db
 .DS_Store
 
@@ -25,9 +26,10 @@ backend/alembic/__pycache__/
 node_modules/
 frontend/dist/
 
-# Audio data (lưu ngoài repo)
+# Audio/video data (chỉ bỏ qua thư mục data/ ở root, không ảnh hưởng frontend/src/data/)
 *.wav
 *.mp3
 *.flac
 *.m4a
-data/
+/data/
+/models/

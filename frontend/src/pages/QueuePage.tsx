@@ -1,63 +1,112 @@
-import { AudioOutlined, CheckCircleOutlined } from "@ant-design/icons";
-import { Button, Card, Space, Table, Tabs, Tag, Typography } from "antd";
+import { AudioOutlined, FolderOpenOutlined, ReloadOutlined } from "@ant-design/icons";
+import { useQuery } from "@tanstack/react-query";
+import { Alert, Button, Card, Empty, Space, Table, Tabs, Tag, Typography } from "antd";
 import { useNavigate } from "react-router-dom";
 
-const MY_TASKS = [
-  { key: "t1", file: "aud_0042.wav", type: "Gán nhãn", due: "12/03/2027", red: 18, status: "Đang sửa" },
-  { key: "t2", file: "aud_0039.wav", type: "Duyệt chéo", due: "10/03/2027", red: 6, status: "Chờ duyệt" },
-];
+import { apiFetch } from "../api/client";
+import type { components } from "../api/schema";
 
-const HISTORY = [
-  { key: "h1", segment: "#12 · aud_0042.wav", action: "Sai – đã sửa", note: "sai phụ âm l/n", time: "10:15" },
-  { key: "h2", segment: "#08 · aud_0035.wav", action: "Bị Reject", note: "thiếu từ đệm", time: "09:42" },
-];
+type AudioFileDetail = components["schemas"]["AudioFileDetail"];
+
+const PROJECT_ID = "proj_01";
+
+const STATUS_TAG: Record<string, { label: string; color: string }> = {
+  pending: { label: "Đang xử lý", color: "processing" },
+  todo: { label: "Sẵn sàng gán", color: "cyan" },
+  done: { label: "Đã nộp", color: "success" },
+  failed: { label: "Lỗi", color: "error" },
+};
 
 export default function QueuePage() {
   const navigate = useNavigate();
+
+  const audioQuery = useQuery<AudioFileDetail[]>({
+    queryKey: ["project-audio", PROJECT_ID],
+    queryFn: () => apiFetch<AudioFileDetail[]>(`/projects/${PROJECT_ID}/audio`),
+    retry: 1,
+  });
+
+  const allFiles = audioQuery.data ?? [];
+  const todoFiles = allFiles.filter((f) => f.status === "todo");
+  const doneFiles = allFiles.filter((f) => f.status === "done");
 
   return (
     <Space direction="vertical" size={16} style={{ width: "100%" }}>
       <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
         <div>
-          <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>Hàng đợi của tôi</h1>
+          <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>Hàng đợi file cần gán</h1>
           <Typography.Text type="secondary">
-            Ưu tiên xử lý các file sắp đến hạn hoặc có nhiều đoạn Đỏ
+            Danh sách thật từ DB project {PROJECT_ID} (tự cập nhật khi có file hoàn tất VAD &amp; ASR)
           </Typography.Text>
         </div>
         <Space>
-          <Tag color="processing">1 file đang gán</Tag>
-          <Tag color="warning">1 việc chờ duyệt</Tag>
+          <Tag color="cyan">{todoFiles.length} sẵn sàng gán</Tag>
+          <Tag color="success">{doneFiles.length} đã nộp</Tag>
+          <Button icon={<ReloadOutlined />} onClick={() => audioQuery.refetch()} loading={audioQuery.isFetching}>
+            Làm mới
+          </Button>
         </Space>
       </div>
+
+      {audioQuery.isError && (
+        <Alert type="error" showIcon message={(audioQuery.error as Error).message} />
+      )}
 
       <Card size="small" style={{ borderColor: "var(--color-border)" }}>
         <Tabs
           items={[
             {
               key: "todo",
-              label: "Việc được giao (2)",
+              label: `Sẵn sàng gán (${todoFiles.length})`,
               children: (
                 <Table
                   size="small"
-                  pagination={false}
-                  dataSource={MY_TASKS}
+                  loading={audioQuery.isLoading}
+                  rowKey="id"
+                  pagination={{ pageSize: 10 }}
+                  dataSource={todoFiles}
+                  locale={{
+                    emptyText: (
+                      <Empty
+                        image={Empty.PRESENTED_IMAGE_SIMPLE}
+                        description="Chưa có file nào sẵn sàng gán nhãn."
+                      >
+                        <Button type="primary" icon={<FolderOpenOutlined />} onClick={() => navigate("/files")}>
+                          Tới File &amp; Pipeline
+                        </Button>
+                      </Empty>
+                    ),
+                  }}
                   columns={[
-                    { title: "File", dataIndex: "file", key: "file", render: (v: string) => <span className="mono">{v}</span> },
-                    { title: "Loại việc", dataIndex: "type", key: "type" },
-                    { title: "Đoạn Đỏ", dataIndex: "red", key: "red", render: (v: number) => <Tag color="error">{v} đỏ</Tag> },
-                    { title: "Hạn", dataIndex: "due", key: "due" },
-                    { title: "Trạng thái", dataIndex: "status", key: "status" },
+                    { title: "File", dataIndex: "name", key: "name", render: (v: string) => <span className="mono">{v}</span> },
+                    {
+                      title: "Thời lượng",
+                      dataIndex: "duration_s",
+                      key: "duration_s",
+                      render: (v?: number | null) => (v ? `${v.toFixed(1)} s` : "—"),
+                    },
+                    { title: "Đoạn VAD", dataIndex: "segment_count", key: "segment_count", align: "right" },
+                    {
+                      title: "Trạng thái",
+                      dataIndex: "status",
+                      key: "status",
+                      render: (s: string) => {
+                        const meta = STATUS_TAG[s] ?? { label: s, color: "default" };
+                        return <Tag color={meta.color}>{meta.label}</Tag>;
+                      },
+                    },
                     {
                       title: "Hành động",
                       key: "action",
+                      align: "right",
                       render: (_, row) => (
                         <Button
                           type="primary"
                           size="small"
-                          icon={row.type === "Duyệt chéo" ? <CheckCircleOutlined /> : <AudioOutlined />}
-                          onClick={() => navigate(row.type === "Duyệt chéo" ? "/review" : "/editor/aud_0042")}
+                          icon={<AudioOutlined />}
+                          onClick={() => navigate(`/editor/${row.id}`)}
                         >
-                          {row.type === "Duyệt chéo" ? "Bắt đầu duyệt" : "Tiếp tục gán"}
+                          Mở Editor
                         </Button>
                       ),
                     },
@@ -66,18 +115,34 @@ export default function QueuePage() {
               ),
             },
             {
-              key: "history",
-              label: "Lịch sử của tôi",
+              key: "done",
+              label: `Đã nộp (${doneFiles.length})`,
               children: (
                 <Table
                   size="small"
-                  pagination={false}
-                  dataSource={HISTORY}
+                  rowKey="id"
+                  pagination={{ pageSize: 10 }}
+                  dataSource={doneFiles}
+                  locale={{ emptyText: "Chưa có file nào được nộp." }}
                   columns={[
-                    { title: "Đoạn", dataIndex: "segment", key: "segment" },
-                    { title: "Hành động", dataIndex: "action", key: "action" },
-                    { title: "Ghi chú / Lý do", dataIndex: "note", key: "note" },
-                    { title: "Giờ", dataIndex: "time", key: "time" },
+                    { title: "File", dataIndex: "name", key: "name", render: (v: string) => <span className="mono">{v}</span> },
+                    { title: "Đoạn VAD", dataIndex: "segment_count", key: "segment_count", align: "right" },
+                    {
+                      title: "Trạng thái",
+                      dataIndex: "status",
+                      key: "status",
+                      render: () => <Tag color="success">Đã nộp</Tag>,
+                    },
+                    {
+                      title: "",
+                      key: "open",
+                      align: "right",
+                      render: (_, row) => (
+                        <Button size="small" type="link" onClick={() => navigate(`/editor/${row.id}`)}>
+                          Xem lại
+                        </Button>
+                      ),
+                    },
                   ]}
                 />
               ),

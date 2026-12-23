@@ -39,7 +39,14 @@ Cấp file chứa `overlap_regions: [{ start_ms, end_ms, speakers: ["SPK_1", "SP
 | `cpu` | `normalize`, `vad`, `asr`, `classify` | Không chiếm GPU; scale theo số nhân CPU |
 | `gpu` | `diarization`, `llm` | Dùng chung máy chủ GPU cục bộ của team |
 
-## 4. Hợp đồng bộ chuẩn hóa văn bản tiếng Việt (`vn_voice_shared.text_norm`)
+## 4. Định dạng đầu vào & Chế độ Video Extract-only (`vn_voice_shared.contracts.media`)
+
+- **Audio**: `.wav`, `.mp3`, `.m4a`, `.flac`, `.ogg`, `.opus`, `.aac`, `.wma`, `.amr`, `.aiff`
+- **Video (Extract-only)**: `.mp4`, `.mov`, `.mkv`, `.webm`, `.avi`, `.m4v`, `.ts`, `.3gp`
+- Bước `normalize` (`FfmpegNormalizeAdapter`) dùng `ffmpeg -vn` để **tách audio gốc lossless (FLAC cho TTS v1.1)** + **WAV 16 kHz mono/stereo (cho VAD/ASR)** + peaks JSON; **không copy nhân đôi file video nặng vào bucket `audio`**.
+- Tự động bỏ qua file ẩn (`.`), file tạm (`.part`, `.tmp`, `.crdownload`, `.partial`) và file rỗng `0 byte`.
+
+## 5. Hợp đồng bộ chuẩn hóa văn bản tiếng Việt (`vn_voice_shared.text_norm`)
 - Chuyển Unicode về **NFC**, lowercase, bỏ dấu câu, gộp khoảng trắng thừa.
 - *(Sprint 2)* Đổi số, ngày (`15/3` → `mười lăm tháng ba`), giờ, đơn vị, phần trăm sang dạng đọc chuẩn.
 - Dùng chung cho: guardrail LLM 15% WER, `asr_judgements.wer_vs_final`, diff đọc ở màn Duyệt, và quy tắc nút **Đúng**.

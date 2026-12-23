@@ -32,11 +32,6 @@ def refresh() -> None:
     _not_implemented("POST /auth/refresh")
 
 
-@users_router.get("")
-def list_users() -> None:
-    _not_implemented("GET /users")
-
-
 @users_router.post("")
 def create_user() -> None:
     _not_implemented("POST /users")
@@ -47,29 +42,14 @@ def update_user(user_id: str) -> None:
     _not_implemented(f"PATCH /users/{user_id}")
 
 
-@models_router.get("")
-def list_models() -> None:
-    _not_implemented("GET /models")
-
-
 @models_router.patch("")
 def update_models() -> None:
     _not_implemented("PATCH /models")
 
 
-@projects_router.get("")
-def list_projects() -> None:
-    _not_implemented("GET /projects")
-
-
 @projects_router.post("")
 def create_project() -> None:
     _not_implemented("POST /projects")
-
-
-@projects_router.patch("/{project_id}")
-def update_project(project_id: str) -> None:
-    _not_implemented(f"PATCH /projects/{project_id}")
 
 
 @projects_router.get("/{project_id}/members")
@@ -87,54 +67,9 @@ def remove_member(project_id: str, user_id: str) -> None:
     _not_implemented(f"DELETE /projects/{project_id}/members/{user_id}")
 
 
-@projects_router.get("/{project_id}/audio")
-def list_project_audio(project_id: str) -> None:
-    _not_implemented(f"GET /projects/{project_id}/audio")
-
-
-@projects_router.post("/{project_id}/audio")
-def upload_project_audio(project_id: str) -> None:
-    _not_implemented(f"POST /projects/{project_id}/audio")
-
-
-@projects_router.get("/{project_id}/stats")
-def project_stats(project_id: str) -> None:
-    _not_implemented(f"GET /projects/{project_id}/stats")
-
-
-@projects_router.get("/{project_id}/audit-logs")
-def project_audit_logs(project_id: str) -> None:
-    _not_implemented(f"GET /projects/{project_id}/audit-logs")
-
-
-@audio_router.get("/{audio_id}/media")
-def get_media(audio_id: str) -> None:
-    _not_implemented(f"GET /audio/{audio_id}/media")
-
-
 @audio_router.post("/{audio_id}/transcripts:import")
 def import_transcripts(audio_id: str) -> None:
     _not_implemented(f"POST /audio/{audio_id}/transcripts:import")
-
-
-@audio_router.post("/{audio_id}/pipeline:rerun")
-def rerun_pipeline(audio_id: str, step: str) -> None:
-    _not_implemented(f"POST /audio/{audio_id}/pipeline:rerun?step={step}")
-
-
-@audio_router.get("/{audio_id}/speakers")
-def list_speakers(audio_id: str) -> None:
-    _not_implemented(f"GET /audio/{audio_id}/speakers")
-
-
-@audio_router.patch("/{audio_id}/speakers/{label}")
-def patch_speaker(audio_id: str, label: str) -> None:
-    _not_implemented(f"PATCH /audio/{audio_id}/speakers/{label}")
-
-
-@audio_router.get("/{audio_id}/segments")
-def list_segments(audio_id: str) -> None:
-    _not_implemented(f"GET /audio/{audio_id}/segments")
 
 
 @audio_router.post("/{audio_id}/segments")
@@ -142,29 +77,9 @@ def create_segment(audio_id: str) -> None:
     _not_implemented(f"POST /audio/{audio_id}/segments")
 
 
-@audio_router.post("/{audio_id}:submit")
-def submit_audio(audio_id: str) -> None:
-    _not_implemented(f"POST /audio/{audio_id}:submit")
-
-
-@segments_router.patch("/{segment_id}")
-def patch_segment(segment_id: str) -> None:
-    _not_implemented(f"PATCH /segments/{segment_id}")
-
-
 @segments_router.put("/{segment_id}/draft")
 def save_draft(segment_id: str) -> None:
     _not_implemented(f"PUT /segments/{segment_id}/draft")
-
-
-@segments_router.put("/{segment_id}/transcript")
-def save_transcript(segment_id: str) -> None:
-    _not_implemented(f"PUT /segments/{segment_id}/transcript")
-
-
-@segments_router.post("/{segment_id}/verdict")
-def record_verdict(segment_id: str) -> None:
-    _not_implemented(f"POST /segments/{segment_id}/verdict")
 
 
 @segments_router.post("/{segment_id}:split")

@@ -1,9 +1,13 @@
 """FastAPI application factory for VoiceLabel Studio."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from voice_api.api.routers.health import router as health_router
+from voice_api.api.routers.ingest import router as ingest_router
 from voice_api.api.routers.stubs import (
     audio_router,
     auth_router,
@@ -16,7 +20,15 @@ from voice_api.api.routers.stubs import (
     tts_router,
     users_router,
 )
+from voice_api.api.routers.workspace import router as workspace_router
 from voice_api.core.config import get_settings
+from voice_api.db.session import init_db_for_runtime
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    init_db_for_runtime()
+    yield
 
 
 def create_app() -> FastAPI:
@@ -25,6 +37,7 @@ def create_app() -> FastAPI:
         title=settings.app_name,
         version=settings.app_version,
         description="On-premise STT, Diarization, and TTS speech annotation API (v3 contract).",
+        lifespan=lifespan,
     )
 
     app.add_middleware(
@@ -40,6 +53,8 @@ def create_app() -> FastAPI:
         auth_router,
         users_router,
         models_router,
+        ingest_router,
+        workspace_router,
         projects_router,
         audio_router,
         segments_router,

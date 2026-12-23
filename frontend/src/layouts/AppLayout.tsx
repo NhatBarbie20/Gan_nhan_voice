@@ -13,7 +13,7 @@ import {
   SoundOutlined,
   UserOutlined,
 } from "@ant-design/icons";
-import { Badge, Button, Layout, Menu, Select, Space, Tag, Typography } from "antd";
+import { Button, Layout, Menu, Select, Space, Tag, Typography } from "antd";
 import type { MenuProps } from "antd";
 import { useEffect, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
@@ -44,24 +44,14 @@ const NAV_GROUPS: NavGroup[] = [
       { key: "/", label: "Dashboard", icon: <DashboardOutlined />, roles: ["super_admin", "admin", "reviewer", "annotator"] },
       {
         key: "/queue",
-        label: (
-          <span style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span>Hàng đợi của tôi</span>
-            <Badge count={2} size="small" color="#0891B2" />
-          </span>
-        ),
+        label: "Hàng đợi của tôi",
         icon: <InboxOutlined />,
         roles: ["reviewer", "annotator", "admin"],
       },
-      { key: "/editor/aud_0042", label: "Gán nhãn (Editor)", icon: <AudioOutlined />, roles: ["super_admin", "admin", "reviewer", "annotator"] },
+      { key: "/editor", label: "Gán nhãn (Editor)", icon: <AudioOutlined />, roles: ["super_admin", "admin", "reviewer", "annotator"] },
       {
         key: "/review",
-        label: (
-          <span style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span>Duyệt chéo</span>
-            <Badge count={4} size="small" color="#D97706" />
-          </span>
-        ),
+        label: "Duyệt chéo",
         icon: <CheckCircleOutlined />,
         roles: ["super_admin", "admin", "reviewer"],
       },
@@ -143,11 +133,11 @@ export function AppLayout({ children }: { children: ReactNode }) {
   }).filter(Boolean) as MenuProps["items"];
 
   const selectedKey = location.pathname.startsWith("/editor")
-    ? "/editor/aud_0042"
+    ? "/editor"
     : location.pathname;
 
   const currentTitle = location.pathname.startsWith("/editor")
-    ? "Gán nhãn thoại · aud_0042.wav"
+    ? "Gán nhãn thoại (Editor)"
     : ROUTE_TITLES[location.pathname] ?? "VoiceLabel Studio";
 
   return (

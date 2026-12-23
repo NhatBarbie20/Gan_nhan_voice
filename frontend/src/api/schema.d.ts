@@ -94,7 +94,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Danh sách tài khoản (Super admin) */
+        /** Danh sách tài khoản từ DB */
         get: {
             parameters: {
                 query?: never;
@@ -109,7 +109,9 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["UserSummary"][];
+                    };
                 };
                 403: components["responses"]["Forbidden"];
             };
@@ -185,7 +187,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Danh sách model cục bộ (VAD/Diar/ASR/LLM/TTS) */
+        /** Trạng thái thực tế của các engine/model cục bộ và API */
         get: {
             parameters: {
                 query?: never;
@@ -195,12 +197,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Model list */
+                /** @description Model runtime status list */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["ModelRuntimeStatus"][];
+                    };
                 };
             };
         };
@@ -435,7 +439,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Danh sách file audio trong project */
+        /** Danh sách file audio/video trong project kèm artifacts đã lưu & 6 bước pipeline */
         get: {
             parameters: {
                 query?: never;
@@ -447,17 +451,19 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Audio list */
+                /** @description Audio list with artifacts and job states */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["AudioFileDetail"][];
+                    };
                 };
             };
         };
         put?: never;
-        /** Upload audio (WAV/MP3/M4A) kèm transcript cũ tùy chọn */
+        /** Upload audio/video (extract-only) và chạy pipeline 6 bước nền */
         post: {
             parameters: {
                 query?: never;
@@ -469,14 +475,214 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Upload accepted */
+                /** @description Upload accepted, pipeline queued */
                 201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AudioFileDetail"];
+                    };
+                };
+                403: components["responses"]["Forbidden"];
+                409: components["responses"]["Conflict"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/audio:batch-delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Xóa hàng loạt file audio/video thuộc project (giữ nguyên Drop-zone / MinIO incoming) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    project_id: components["parameters"]["ProjectId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["BatchDeleteAudioRequest"];
+                };
+            };
+            responses: {
+                /** @description Kết quả xóa hàng loạt */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["BatchDeleteAudioResponse"];
+                    };
+                };
+                /** @description Không tìm thấy project */
+                404: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content?: never;
                 };
-                403: components["responses"]["Forbidden"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/ingest/dropzone:sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Quét thư mục Drop-zone trên server và đẩy job normalize (chống Path Traversal & dedup SHA-256) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    project_id: components["parameters"]["ProjectId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["IngestSyncRequest"];
+                };
+            };
+            responses: {
+                /** @description Kết quả quét và xếp hàng normalize */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["IngestSyncResponse"];
+                    };
+                };
+                /** @description Đường dẫn không hợp lệ hoặc Drop-zone đang tắt */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Không tìm thấy project */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/ingest/minio:sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Quét bucket MinIO incoming/<project_id>/ và đẩy job normalize (chống trùng theo key/ETag) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    project_id: components["parameters"]["ProjectId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["MinioSyncRequest"];
+                };
+            };
+            responses: {
+                /** @description Kết quả quét và xếp hàng normalize */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["IngestSyncResponse"];
+                    };
+                };
+                /** @description Không tìm thấy project */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhooks/minio": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Nhận sự kiện s3:ObjectCreated từ MinIO bucket incoming/ (xác thực Bearer MINIO_WEBHOOK_TOKEN) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            responses: {
+                /** @description Sự kiện đã xử lý idempotent */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["IngestSyncResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
             };
         };
         delete?: never;
@@ -492,7 +698,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Số liệu Dashboard theo vai trò */
+        /** Thống kê thật của project (file, đoạn VAD, ASR, lỗi) */
         get: {
             parameters: {
                 query?: never;
@@ -504,12 +710,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Stats payload */
+                /** @description Real project stats payload */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["ProjectStatsResponse"];
+                    };
                 };
             };
         };
@@ -528,7 +736,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Audit log theo project */
+        /** Audit log thật theo project */
         get: {
             parameters: {
                 query?: never;
@@ -545,7 +753,9 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["AuditLogEntry"][];
+                    };
                 };
                 403: components["responses"]["Forbidden"];
             };
@@ -558,6 +768,80 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audio/{audio_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Chi tiết một file audio/video */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    audio_id: components["parameters"]["AudioId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Audio file detail */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AudioFileDetail"];
+                    };
+                };
+                /** @description Không tìm thấy file audio */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        /** Xóa file audio/video cùng dữ liệu phụ thuộc DB và artifact chuẩn hóa (giữ nguyên nguồn) */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    audio_id: components["parameters"]["AudioId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Đã xóa file audio */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DeleteAudioResponse"];
+                    };
+                };
+                /** @description Không tìm thấy file audio */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audio/{audio_id}/media": {
         parameters: {
             query?: never;
@@ -565,7 +849,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Lấy presigned URL nghe audio + peaks (hết hạn 15 phút) */
+        /** Lấy URL nghe audio + peaks (MinIO presigned 15 phút hoặc local stream) */
         get: {
             parameters: {
                 query?: never;
@@ -583,15 +867,94 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            audio_url?: string;
-                            peaks_url?: string;
-                            /** @example 900 */
-                            expires_in_s?: number;
-                        };
+                        "application/json": components["schemas"]["AudioMediaResponse"];
                     };
                 };
                 403: components["responses"]["Forbidden"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audio/{audio_id}/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stream file audio chuẩn hóa cục bộ (hỗ trợ Range) */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    audio_id: components["parameters"]["AudioId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Audio WAV stream */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Không tìm thấy file audio */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audio/{audio_id}/peaks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lấy dữ liệu peaks.json cho waveform */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    audio_id: components["parameters"]["AudioId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Peaks payload */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            peaks?: number[];
+                            duration_s?: number;
+                        };
+                    };
+                };
             };
         };
         put?: never;
@@ -1476,6 +1839,9 @@ export interface components {
             priority: "red" | "yellow" | "green";
             overlap?: boolean;
             tags?: string[];
+            note?: string;
+            verdict?: string | null;
+            error_types?: string[];
             asr_text?: string | null;
             llm_text?: string | null;
             current_text?: string | null;
@@ -1519,6 +1885,206 @@ export interface components {
             /** @enum {string} */
             decision: "approve" | "reject";
             reason?: string | null;
+        };
+        IngestSyncRequest: {
+            /** @default  */
+            subdir: string;
+            /** @default false */
+            dry_run: boolean;
+            /** @default true */
+            consent_ok: boolean;
+        };
+        MinioSyncRequest: {
+            /** @default  */
+            prefix: string;
+            /** @default false */
+            dry_run: boolean;
+            /** @default true */
+            consent_ok: boolean;
+        };
+        BatchDeleteAudioRequest: {
+            audio_ids: string[];
+        };
+        DeleteAudioResponse: {
+            deleted: boolean;
+            id: string;
+            name: string;
+        };
+        BatchDeleteAudioResponse: {
+            deleted_count: number;
+            deleted_ids: string[];
+        };
+        IngestItemPreview: {
+            name: string;
+            source_key: string;
+            /** @enum {string} */
+            media_kind: "audio" | "video" | "unknown";
+            original_ext: string;
+            size_bytes: number;
+            /** @enum {string} */
+            action: "queued" | "would_queue" | "duplicate" | "unsupported";
+            reason?: string;
+        };
+        IngestSyncResponse: {
+            /** @enum {string} */
+            source: "dropzone" | "minio_sync" | "minio_webhook";
+            project_id: string;
+            scanned: number;
+            queued: number;
+            skipped_duplicate: number;
+            skipped_unsupported: number;
+            audio_ids?: string[];
+            items?: components["schemas"]["IngestItemPreview"][];
+            errors?: string[];
+        };
+        AudioArtifact: {
+            /** @enum {string} */
+            kind: "original" | "archival_audio" | "wav_16k" | "peaks";
+            label: string;
+            uri: string;
+        };
+        PipelineJobStatus: {
+            step: string;
+            state: string;
+            error?: string | null;
+            /** Format: date-time */
+            started_at?: string | null;
+            /** Format: date-time */
+            finished_at?: string | null;
+            duration_ms?: number | null;
+        };
+        AudioFileDetail: {
+            id: string;
+            project_id: string;
+            name: string;
+            source: string;
+            source_key?: string | null;
+            content_hash?: string | null;
+            media_kind: string;
+            original_ext?: string | null;
+            status: string;
+            duration_s?: number | null;
+            sample_rate?: number | null;
+            channels?: number;
+            codec?: string | null;
+            snr_db?: number | null;
+            consent_ok?: boolean;
+            /** Format: date-time */
+            created_at?: string | null;
+            /** @default 0 */
+            segment_count: number;
+            artifacts: components["schemas"]["AudioArtifact"][];
+            jobs: components["schemas"]["PipelineJobStatus"][];
+        };
+        FileStatsSummary: {
+            total: number;
+            audio_count: number;
+            video_count: number;
+            total_duration_s: number;
+            total_duration_hours: number;
+            by_status: {
+                [key: string]: number;
+            };
+        };
+        SegmentStatsSummary: {
+            total: number;
+            total_speech_s: number;
+            avg_duration_s: number;
+            with_asr_text: number;
+            empty_asr_text: number;
+            with_human_edit: number;
+            labeled_count: number;
+            by_priority: {
+                [key: string]: number;
+            };
+            by_status: {
+                [key: string]: number;
+            };
+        };
+        AsrErrorBreakdownItem: {
+            error_type: string;
+            count: number;
+            pct: number;
+        };
+        AsrEvalSummary: {
+            judged_count: number;
+            correct_count: number;
+            incorrect_count: number;
+            accuracy_pct?: number | null;
+            avg_wer?: number | null;
+            error_breakdown: components["schemas"]["AsrErrorBreakdownItem"][];
+        };
+        PipelineStepStat: {
+            step: string;
+            succeeded: number;
+            running: number;
+            queued: number;
+            failed: number;
+            not_ready: number;
+            skipped: number;
+            avg_duration_ms?: number | null;
+        };
+        RecentAudioSummary: {
+            id: string;
+            name: string;
+            media_kind: string;
+            source: string;
+            status: string;
+            duration_s?: number | null;
+            segment_count: number;
+            /** Format: date-time */
+            created_at?: string | null;
+        };
+        ProjectStatsResponse: {
+            project_id: string;
+            project_name: string;
+            files: components["schemas"]["FileStatsSummary"];
+            segments: components["schemas"]["SegmentStatsSummary"];
+            asr_eval: components["schemas"]["AsrEvalSummary"];
+            speakers_count: number;
+            pipeline: components["schemas"]["PipelineStepStat"][];
+            recent_files: components["schemas"]["RecentAudioSummary"][];
+        };
+        AudioMediaResponse: {
+            audio_url: string;
+            peaks_url: string;
+            expires_in_s: number;
+            duration_s?: number | null;
+            sample_rate?: number | null;
+            channels: number;
+        };
+        ModelRuntimeStatus: {
+            key: string;
+            kind: string;
+            name: string;
+            /** @enum {string} */
+            status: "ready" | "not_ready" | "missing";
+            detail: string;
+        };
+        AuditLogEntry: {
+            id: string;
+            project_id?: string | null;
+            user_id?: string | null;
+            entity: string;
+            entity_id: string;
+            action: string;
+            before?: {
+                [key: string]: unknown;
+            } | null;
+            after?: {
+                [key: string]: unknown;
+            } | null;
+            /** Format: date-time */
+            at?: string | null;
+        };
+        UserSummary: {
+            id: string;
+            email: string;
+            full_name: string;
+            is_super_admin: boolean;
+            active: boolean;
+            /** Format: date-time */
+            created_at?: string | null;
         };
     };
     responses: {

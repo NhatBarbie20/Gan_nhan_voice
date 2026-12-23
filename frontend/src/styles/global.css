@@ -170,19 +170,36 @@ h4 {
   background: var(--color-border);
 }
 
-/* Diff tokens on Review screen */
+/* Diff tokens on Editor live comparison & Review screen */
 .diff-del {
   background: var(--diff-del-bg);
   color: var(--diff-del-text);
+  border: 1px solid #fca5a5;
   text-decoration: line-through;
   padding: 1px 5px;
   border-radius: 4px;
   font-weight: 600;
 }
 
+.diff-sub {
+  background: var(--diff-sub-bg);
+  color: var(--diff-sub-text);
+  border: 1px solid #f59e0b;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-weight: 600;
+}
+
+.diff-sub-old {
+  text-decoration: line-through;
+  opacity: 0.72;
+  font-weight: 500;
+}
+
 .diff-add {
   background: var(--diff-add-bg);
   color: var(--diff-add-text);
+  border: 1px solid #86efac;
   padding: 1px 5px;
   border-radius: 4px;
   font-weight: 600;

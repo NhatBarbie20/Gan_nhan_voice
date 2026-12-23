@@ -22,6 +22,7 @@
 ## Key Contracts & Boundaries
 - OpenAPI 3.1 contract: `docs/contracts/openapi.yaml`
 - DB Schema (20 v3 tables): `docs/contracts/database-schema.md` & `backend/src/voice_api/db/models/`
-- Pipeline Adapter Contract: `docs/contracts/adapter-contract.md`, `docs/contracts/sample-pipeline-output.json`, `shared/src/vn_voice_shared/contracts/pipeline.py`
+- Pipeline Adapter Contract: `docs/contracts/adapter-contract.md`, `docs/contracts/sample-pipeline-output.json`, `shared/src/vn_voice_shared/contracts/pipeline.py`, `shared/src/vn_voice_shared/contracts/media.py`
+- Media Ingest & Dual-Endpoint Storage: `backend/src/voice_api/services/{storage.py, ingest.py}`, `backend/src/voice_api/api/routers/ingest.py`, `infra/docker-compose.stage0.yml`
 - Text Norm & Verdict Logic: `shared/src/vn_voice_shared/text_norm/normalizer.py`
 - UI Design System: `docs/design/ui-design-system.md` & `design-system/voicelabel-studio/`

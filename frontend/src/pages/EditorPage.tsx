@@ -2,361 +2,481 @@ import {
   CheckOutlined,
   CloseOutlined,
   DeleteOutlined,
+  FolderOpenOutlined,
   LeftOutlined,
   MergeCellsOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
   PlusOutlined,
   QuestionCircleOutlined,
+  ReloadOutlined,
   RightOutlined,
   SaveOutlined,
   ScissorOutlined,
   SendOutlined,
+  StepBackwardOutlined,
 } from "@ant-design/icons";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
   Button,
   Card,
   Col,
+  Empty,
   Input,
   Progress,
   Row,
   Segmented,
   Select,
   Space,
+  Spin,
   Tag,
   Tooltip,
   Typography,
 } from "antd";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
-import WaveSurfer from "wavesurfer.js";
+import { Link, useNavigate, useParams } from "react-router-dom";
 
-import { useRolePreview } from "../context/RolePreviewContext";
+import { apiFetch } from "../api/client";
+import type { components } from "../api/schema";
 import {
   ERROR_TYPE_OPTIONS,
-  SAMPLE_SEGMENTS,
   SEGMENT_TAG_OPTIONS,
   SPEAKER_ROLE_OPTIONS,
-  type MockSegment,
-} from "../mocks/sampleData";
+} from "../constants/labeling";
+import { useRolePreview } from "../context/RolePreviewContext";
+import { diffTranscriptWords } from "../utils/wordDiff";
 
-type LocalStatus = "todo" | "editing" | "correct" | "incorrect" | "discarded";
-type SegmentFilter = "all" | "red" | "pending";
+type AudioFileDetail = components["schemas"]["AudioFileDetail"];
+type AudioMediaResponse = components["schemas"]["AudioMediaResponse"];
 
-interface EditorSegment extends MockSegment {
-  localStatus: LocalStatus;
-  finalText: string;
-  errorTypes: string[];
+interface SegmentItem {
+  id: string;
+  audio_id: string;
+  channel: number;
+  speaker_local?: string | null;
+  role?: string | null;
+  vad_start_ms: number;
+  vad_end_ms: number;
+  start_ms: number;
+  end_ms: number;
+  status: string;
+  priority: "red" | "yellow" | "green";
+  asr_text?: string | null;
+  llm_text?: string | null;
+  current_text?: string | null;
+  text_spoken?: string | null;
+  tags: string[];
+  note: string;
+  verdict?: "correct" | "incorrect" | null;
+  error_types: string[];
+  work_ms: number;
+  model_version?: string | null;
+  version: number;
 }
 
-const PRIORITY_TEXT: Record<MockSegment["priority"], string> = {
+type SegmentFilter = "all" | "red" | "pending";
+
+const PROJECT_ID = "proj_01";
+
+const PRIORITY_TEXT: Record<string, string> = {
   red: "Đỏ",
   yellow: "Vàng",
   green: "Xanh",
 };
 
-const STATUS_BADGE: Record<LocalStatus, { label: string; color: string }> = {
-  todo: { label: "Chưa làm", color: "default" },
-  editing: { label: "Đang sửa", color: "processing" },
-  correct: { label: "Đúng", color: "success" },
-  incorrect: { label: "Đã sửa", color: "warning" },
-  discarded: { label: "Loại bỏ", color: "error" },
-};
-
-const SYNTH_WAVE_BARS = [
-  16, 28, 42, 31, 14, 52, 64, 48, 22, 18, 36, 58, 72, 66, 44, 29, 15, 24, 48, 60,
-  52, 35, 19, 12, 38, 62, 70, 58, 40, 22, 32, 46, 28, 14, 44, 68, 56, 36, 20, 48,
-  62, 54, 30, 18, 26, 50, 66, 42, 24, 16, 34, 58, 64, 40, 22, 30,
-];
-
-function normalizeForWordCheck(text: string): string {
-  return text
-    .normalize("NFC")
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 function formatClock(sec: number): string {
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
-  const d = Math.floor((sec % 1) * 10);
+  const safe = Math.max(0, sec);
+  const m = Math.floor(safe / 60);
+  const s = Math.floor(safe % 60);
+  const d = Math.floor((safe % 1) * 10);
   return `${m}:${String(s).padStart(2, "0")}.${d}`;
 }
 
-function makeInitialSegments(): EditorSegment[] {
-  return SAMPLE_SEGMENTS.map((seg) => ({
-    ...seg,
-    localStatus:
-      seg.id === "seg_00011" ? "correct" : seg.id === "seg_00012" ? "editing" : "todo",
-    finalText: seg.llmText,
-    errorTypes: seg.id === "seg_00012" ? ["sai_phu_am"] : [],
-  }));
+function getSegBadge(seg: SegmentItem): { label: string; color: string } {
+  if (seg.status === "discarded") return { label: "Loại bỏ", color: "error" };
+  if (seg.status === "accepted" || seg.status === "approved") {
+    return { label: "Đã nộp", color: "success" };
+  }
+  if (seg.verdict === "correct") return { label: "Đúng", color: "success" };
+  if (seg.verdict === "incorrect") return { label: "Đã sửa", color: "warning" };
+  if (seg.status === "editing") return { label: "Đang sửa", color: "processing" };
+  return { label: "Chưa làm", color: "default" };
+}
+
+function isSegDone(seg: SegmentItem): boolean {
+  return (
+    seg.status === "discarded" ||
+    seg.status === "accepted" ||
+    seg.status === "approved" ||
+    Boolean(seg.verdict)
+  );
 }
 
 export default function EditorPage() {
+  const { audioId: routeAudioId } = useParams();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { notify, setHelpOpen } = useRolePreview();
-  const waveformContainerRef = useRef<HTMLDivElement | null>(null);
-  const wsRef = useRef<WaveSurfer | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  const [segments, setSegments] = useState<EditorSegment[]>(makeInitialSegments);
   const [filter, setFilter] = useState<SegmentFilter>("all");
-  const [selectedId, setSelectedId] = useState("seg_00012");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [draftText, setDraftText] = useState("");
+  const [draftNote, setDraftNote] = useState("");
+  const [draftErrorTypes, setDraftErrorTypes] = useState<string[]>([]);
   const [speed, setSpeed] = useState(1.0);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [playProgress, setPlayProgress] = useState(0.32); // 0..1 inside selected segment
-  const [lastSaved, setLastSaved] = useState("Chưa lưu nháp");
+  const [currentTimeSec, setCurrentTimeSec] = useState(0);
+  const [lastSaved, setLastSaved] = useState("Chưa thay đổi");
 
-  // Keep wavesurfer.js v7 mounted ready for live MinIO presigned stream in Sprint 1
+  const audioListQuery = useQuery<AudioFileDetail[]>({
+    queryKey: ["project-audio", PROJECT_ID],
+    queryFn: () => apiFetch<AudioFileDetail[]>(`/projects/${PROJECT_ID}/audio`),
+    retry: 1,
+  });
+
+  const allFiles = audioListQuery.data ?? [];
+  const activeAudio = useMemo(() => {
+    if (routeAudioId) {
+      return allFiles.find((f) => f.id === routeAudioId) ?? null;
+    }
+    return allFiles.find((f) => (f.segment_count ?? 0) > 0) ?? allFiles[0] ?? null;
+  }, [allFiles, routeAudioId]);
+
+  const activeAudioId = activeAudio?.id ?? null;
+
+  const segmentsQuery = useQuery<SegmentItem[]>({
+    queryKey: ["audio-segments", activeAudioId],
+    queryFn: () => apiFetch<SegmentItem[]>(`/audio/${activeAudioId}/segments`),
+    enabled: Boolean(activeAudioId),
+    retry: 1,
+  });
+
+  const mediaQuery = useQuery<AudioMediaResponse>({
+    queryKey: ["audio-media", activeAudioId],
+    queryFn: () => apiFetch<AudioMediaResponse>(`/audio/${activeAudioId}/media`),
+    enabled: Boolean(activeAudioId),
+    retry: 1,
+  });
+
+  const peaksQuery = useQuery<{ peaks: number[]; duration_s: number }>({
+    queryKey: ["audio-peaks", activeAudioId],
+    queryFn: () => apiFetch<{ peaks: number[]; duration_s: number }>(`/audio/${activeAudioId}/peaks`),
+    enabled: Boolean(activeAudioId),
+    retry: 1,
+  });
+
+  const segments = useMemo(() => segmentsQuery.data ?? [], [segmentsQuery.data]);
+
+  // Reset playback and selection when switching files
   useEffect(() => {
-    if (!waveformContainerRef.current) return;
-    const ws = WaveSurfer.create({
-      container: waveformContainerRef.current,
-      height: 0,
-      waveColor: "#0891B2",
-      progressColor: "#0E7490",
-      normalize: true,
-    });
-    wsRef.current = ws;
-    return () => {
-      ws.destroy();
-      wsRef.current = null;
-    };
-  }, []);
+    setSelectedId(null);
+    setIsPlaying(false);
+    setCurrentTimeSec(0);
+    if (audioRef.current) {
+      audioRef.current.pause();
+    }
+  }, [activeAudioId]);
+
+  // Auto-select first segment once loaded
+  useEffect(() => {
+    if (segments.length === 0) {
+      setSelectedId(null);
+      return;
+    }
+    if (!selectedId || !segments.some((s) => s.id === selectedId)) {
+      setSelectedId(segments[0].id);
+    }
+  }, [segments, selectedId]);
 
   const currentIdx = useMemo(
-    () => Math.max(0, segments.findIndex((s) => s.id === selectedId)),
+    () => (selectedId ? Math.max(0, segments.findIndex((s) => s.id === selectedId)) : 0),
     [segments, selectedId],
   );
-  const current = segments[currentIdx] ?? segments[0];
+  const current = segments[currentIdx] ?? null;
+
+  // Sync draft editor fields whenever active segment changes
+  useEffect(() => {
+    if (!current) {
+      setDraftText("");
+      setDraftNote("");
+      setDraftErrorTypes([]);
+      return;
+    }
+    setDraftText(current.current_text ?? current.asr_text ?? "");
+    setDraftNote(current.note ?? "");
+    setDraftErrorTypes(current.error_types ?? []);
+  }, [current?.id, current?.version]);
+
+  // Sync playback rate
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.playbackRate = speed;
+    }
+  }, [speed]);
 
   const counts = useMemo(() => {
-    const done = segments.filter(
-      (s) => s.localStatus === "correct" || s.localStatus === "incorrect" || s.localStatus === "discarded",
-    ).length;
+    const done = segments.filter(isSegDone).length;
     const red = segments.filter((s) => s.priority === "red").length;
     const pending = segments.length - done;
-    return { total: segments.length, done, red, pending, pct: Math.round((done / Math.max(1, segments.length)) * 100) };
+    return {
+      total: segments.length,
+      done,
+      red,
+      pending,
+      pct: segments.length > 0 ? Math.round((done / segments.length) * 100) : 0,
+    };
   }, [segments]);
 
   const visibleSegments = useMemo(() => {
     if (filter === "red") return segments.filter((s) => s.priority === "red");
-    if (filter === "pending") {
-      return segments.filter((s) => s.localStatus === "todo" || s.localStatus === "editing");
-    }
+    if (filter === "pending") return segments.filter((s) => !isSegDone(s));
     return segments;
   }, [segments, filter]);
 
-  // Animated mock playhead when playing
-  useEffect(() => {
-    if (!isPlaying) return;
-    const duration = Math.max(1, current.endSec - current.startSec);
-    const timer = window.setInterval(() => {
-      setPlayProgress((prev) => {
-        const next = prev + (0.1 * speed) / duration;
-        return next >= 1 ? 0 : next;
-      });
-    }, 100);
-    return () => window.clearInterval(timer);
-  }, [isPlaying, speed, current.startSec, current.endSec]);
+  const invalidateAll = useCallback(async () => {
+    await queryClient.invalidateQueries({ queryKey: ["audio-segments", activeAudioId] });
+    await queryClient.invalidateQueries({ queryKey: ["project-audio", PROJECT_ID] });
+    await queryClient.invalidateQueries({ queryKey: ["project-stats", PROJECT_ID] });
+  }, [queryClient, activeAudioId]);
 
-  const selectSegment = useCallback((seg: EditorSegment) => {
+  const handleMutationError = useCallback(
+    (err: Error, actionLabel: string) => {
+      if (err.message.includes("Xung đột phiên bản") || err.message.includes("409")) {
+        notify("error", `${actionLabel}: ${err.message}`);
+        queryClient.invalidateQueries({ queryKey: ["audio-segments", activeAudioId] });
+      } else {
+        notify("error", `${actionLabel}: ${err.message}`);
+      }
+    },
+    [notify, queryClient, activeAudioId],
+  );
+
+  const selectSegment = useCallback((seg: SegmentItem) => {
     setSelectedId(seg.id);
-    setPlayProgress(0);
+    const startSec = seg.start_ms / 1000;
+    setCurrentTimeSec(startSec);
+    if (audioRef.current) {
+      audioRef.current.currentTime = startSec;
+    }
   }, []);
 
   const advanceNext = useCallback(
-    (list: EditorSegment[], fromId: string) => {
+    (list: SegmentItem[], fromId: string) => {
       const idx = list.findIndex((s) => s.id === fromId);
-      const nextUnfinished = list.find(
-        (s, i) => i > idx && (s.localStatus === "todo" || s.localStatus === "editing"),
-      );
+      const nextUnfinished = list.find((s, i) => i > idx && !isSegDone(s));
       const fallback = list[idx + 1] ?? list[idx];
       const target = nextUnfinished ?? fallback;
-      if (target) {
-        setSelectedId(target.id);
-        setPlayProgress(0);
+      if (target && target.id !== fromId) {
+        selectSegment(target);
       }
     },
-    [],
+    [selectSegment],
   );
 
-  const updateCurrent = useCallback(
-    (patch: Partial<EditorSegment>) => {
-      setSegments((prev) => prev.map((s) => (s.id === current.id ? { ...s, ...patch } : s)));
+  const togglePlay = useCallback(() => {
+    const el = audioRef.current;
+    if (!el || !current || !mediaQuery.data?.audio_url) return;
+    if (!el.paused) {
+      el.pause();
+      setIsPlaying(false);
+      return;
+    }
+    const startSec = current.start_ms / 1000;
+    const endSec = current.end_ms / 1000;
+    if (el.currentTime < startSec || el.currentTime >= endSec) {
+      el.currentTime = startSec;
+    }
+    el.playbackRate = speed;
+    el.play()
+      .then(() => setIsPlaying(true))
+      .catch(() => {
+        setIsPlaying(false);
+        notify("warning", "Trình duyệt chặn tự động phát hoặc file audio chưa sẵn sàng.");
+      });
+  }, [current, mediaQuery.data?.audio_url, speed, notify]);
+
+  const seekRelative = useCallback(
+    (deltaSec: number) => {
+      const el = audioRef.current;
+      if (!el || !current) return;
+      const minS = current.start_ms / 1000;
+      const maxS = current.end_ms / 1000;
+      const target = Math.min(maxS, Math.max(minS, el.currentTime + deltaSec));
+      el.currentTime = target;
+      setCurrentTimeSec(target);
     },
-    [current.id],
+    [current],
   );
 
-  const handleSaveDraft = useCallback(() => {
-    const now = new Date();
-    const stamp = now.toTimeString().slice(0, 8);
-    setLastSaved(`Đã lưu nháp ${stamp}`);
-    notify("info", `Đã lưu nháp đoạn #${current.index} (${stamp})`);
-  }, [current.index, notify]);
+  const replaySegment = useCallback(() => {
+    const el = audioRef.current;
+    if (!el || !current || !mediaQuery.data?.audio_url) return;
+    const startSec = current.start_ms / 1000;
+    el.currentTime = startSec;
+    setCurrentTimeSec(startSec);
+    el.playbackRate = speed;
+    el.play()
+      .then(() => setIsPlaying(true))
+      .catch(() => {
+        setIsPlaying(false);
+        notify("warning", "Trình duyệt chặn tự động phát hoặc file audio chưa sẵn sàng.");
+      });
+  }, [current, mediaQuery.data?.audio_url, speed, notify]);
 
-  const handleCorrect = useCallback(() => {
-    const punctOnly =
-      normalizeForWordCheck(current.asrText) === normalizeForWordCheck(current.llmText);
-    const finalText = punctOnly ? current.llmText : current.asrText;
-    const updated = segments.map((s) =>
-      s.id === current.id
-        ? { ...s, finalText, localStatus: "correct" as LocalStatus, errorTypes: [], version: s.version + 1 }
-        : s,
-    );
-    setSegments(updated);
-    notify(
-      "success",
-      punctOnly
-        ? `Đoạn #${current.index}: Đúng (giữ dấu câu bản LLM theo quy tắc v3)`
-        : `Đoạn #${current.index}: Đúng (giữ nguyên bản ASR vì LLM có đổi từ)`,
-    );
-    advanceNext(updated, current.id);
-  }, [current, segments, notify, advanceNext]);
-
-  const handleIncorrect = useCallback(() => {
-    const updated = segments.map((s) =>
-      s.id === current.id
-        ? { ...s, localStatus: "incorrect" as LocalStatus, version: s.version + 1 }
-        : s,
-    );
-    setSegments(updated);
-    notify(
-      "warning",
-      `Đoạn #${current.index}: Đã lưu & đánh Sai – đã sửa (${current.errorTypes.length} loại lỗi)`,
-    );
-    advanceNext(updated, current.id);
-  }, [current, segments, notify, advanceNext]);
-
-  const handleDiscard = useCallback(() => {
-    const updated = segments.map((s) =>
-      s.id === current.id ? { ...s, localStatus: "discarded" as LocalStatus } : s,
-    );
-    setSegments(updated);
-    notify("info", `Đã loại bỏ đoạn #${current.index} (không phải tiếng nói)`);
-    advanceNext(updated, current.id);
-  }, [current.id, current.index, segments, notify, advanceNext]);
-
-  const handleSplit = useCallback(() => {
-    const mid = (current.startSec + current.endSec) / 2;
-    const words = current.finalText.trim().split(/\s+/);
-    const splitAt = Math.max(1, Math.floor(words.length / 2));
-    const leftText = words.slice(0, splitAt).join(" ");
-    const rightText = words.slice(splitAt).join(" ") || leftText;
-    const newId = `seg_split_${Date.now()}`;
-
-    const leftSeg: EditorSegment = {
-      ...current,
-      endSec: mid,
-      timeRange: `${formatClock(current.startSec)}–${formatClock(mid)}`,
-      finalText: leftText,
-      llmText: leftText,
-      localStatus: "editing",
-      version: current.version + 1,
-    };
-    const rightSeg: EditorSegment = {
-      ...current,
-      id: newId,
-      index: current.index + 0.5,
-      startSec: mid,
-      timeRange: `${formatClock(mid)}–${formatClock(current.endSec)}`,
-      finalText: rightText,
-      llmText: rightText,
-      localStatus: "editing",
-      version: 1,
-      errorTypes: [],
-    };
-    setSegments((prev) => prev.flatMap((s) => (s.id === current.id ? [leftSeg, rightSeg] : [s])));
-    notify("success", `Đã tách đoạn #${current.index} thành 2 đoạn mới ở trạng thái Đang sửa`);
-  }, [current, notify]);
-
-  const handleMerge = useCallback(() => {
-    const next = segments[currentIdx + 1];
-    if (!next) {
-      notify("warning", "Không có đoạn kế tiếp để ghép.");
-      return;
-    }
-    if (next.speakerLocal !== current.speakerLocal) {
-      notify(
-        "error",
-        `Không thể ghép khác speaker (${current.speakerLocal} ≠ ${next.speakerLocal}). Hệ thống chặn theo quy tắc v3.`,
-      );
-      return;
-    }
-    const merged: EditorSegment = {
-      ...current,
-      endSec: next.endSec,
-      timeRange: `${formatClock(current.startSec)}–${formatClock(next.endSec)}`,
-      finalText: `${current.finalText} ${next.finalText}`.trim(),
-      asrText: `${current.asrText} ${next.asrText}`.trim(),
-      llmText: `${current.llmText} ${next.llmText}`.trim(),
-      localStatus: "editing",
-      version: current.version + 1,
-    };
-    setSegments((prev) =>
-      prev.filter((s) => s.id !== next.id).map((s) => (s.id === current.id ? merged : s)),
-    );
-    notify("success", `Đã ghép đoạn #${current.index} và #${next.index} (cùng ${current.speakerLocal})`);
-  }, [current, currentIdx, segments, notify]);
-
-  const handleCreate = useCallback(() => {
-    const newId = `seg_new_${Date.now()}`;
-    const startSec = current.endSec + 0.5;
-    const endSec = startSec + 3.0;
-    const created: EditorSegment = {
-      id: newId,
-      index: Math.max(...segments.map((s) => Math.floor(s.index))) + 1,
-      timeRange: `${formatClock(startSec)}–${formatClock(endSec)}`,
-      startSec,
-      endSec,
-      speakerLocal: current.speakerLocal,
-      speakerRole: current.speakerRole,
-      priority: "yellow",
-      statusLabel: "Đang sửa",
-      localStatus: "editing",
-      asrText: "(đoạn mới tạo từ vùng chọn)",
-      llmText: "",
-      finalText: "",
-      textSpoken: "",
-      changedWords: [],
-      lowConfWords: [],
-      tags: [],
-      note: "",
-      snrDb: 20.0,
-      version: 1,
-      errorTypes: [],
-    };
-    setSegments((prev) => [...prev, created]);
-    setSelectedId(newId);
-    notify("success", `Đã tạo đoạn mới #${created.index} (từ Ctrl+Alt+N)`);
-  }, [current, segments, notify]);
-
-  const handleRoleChange = useCallback(
-    (newRole: string) => {
-      setSegments((prev) =>
-        prev.map((s) =>
-          s.speakerLocal === current.speakerLocal ? { ...s, speakerRole: newRole } : s,
-        ),
-      );
-      notify("success", `Đã áp role "${newRole}" cho toàn bộ đoạn của ${current.speakerLocal}`);
-    },
-    [current.speakerLocal, notify],
+  const liveDiff = useMemo(
+    () => diffTranscriptWords(current?.asr_text ?? "", draftText),
+    [current?.asr_text, draftText],
   );
 
-  const handleSubmitFile = () => {
-    if (counts.pending > 0) {
-      notify(
-        "warning",
-        `Còn ${counts.pending} đoạn chưa chấm Đúng/Sai hoặc Loại bỏ. Hãy hoàn thành trước khi nộp file.`,
-      );
-      return;
+  const handleAudioTimeUpdate = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    setCurrentTimeSec(el.currentTime);
+    if (current && !el.paused && el.currentTime >= current.end_ms / 1000) {
+      el.pause();
+      setIsPlaying(false);
     }
-    notify("success", "Đã nộp file aud_0042.wav! Hệ thống đang lấy mẫu gửi duyệt chéo (Đỏ 100%, Vàng 30%, Xanh 10%).");
   };
 
-  // Real keyboard shortcuts with preventDefault() (tested pattern for Windows Chrome/Edge)
+  const verdictMutation = useMutation({
+    mutationFn: (vars: {
+      seg: SegmentItem;
+      verdict: "correct" | "incorrect";
+      text: string;
+      errorTypes: string[];
+    }) =>
+      apiFetch<SegmentItem>(`/segments/${vars.seg.id}/verdict`, {
+        method: "POST",
+        body: JSON.stringify({
+          verdict: vars.verdict,
+          text: vars.text,
+          error_types: vars.errorTypes,
+          version: vars.seg.version,
+        }),
+      }),
+    onSuccess: async (_updated, vars) => {
+      const stamp = new Date().toTimeString().slice(0, 8);
+      setLastSaved(`Đã lưu ${stamp}`);
+      notify(
+        vars.verdict === "correct" ? "success" : "warning",
+        vars.verdict === "correct"
+          ? `Đoạn #${currentIdx + 1}: đã chấm Đúng (quy tắc v3).`
+          : `Đoạn #${currentIdx + 1}: đã lưu bản sửa & chấm Sai ASR.`,
+      );
+      await invalidateAll();
+      advanceNext(segments, vars.seg.id);
+    },
+    onError: (err: Error) => handleMutationError(err, "Không thể chấm verdict"),
+  });
+
+  const saveTranscriptMutation = useMutation({
+    mutationFn: (vars: { seg: SegmentItem; text: string }) =>
+      apiFetch<SegmentItem>(`/segments/${vars.seg.id}/transcript`, {
+        method: "PUT",
+        body: JSON.stringify({
+          text: vars.text,
+          version: vars.seg.version,
+        }),
+      }),
+    onSuccess: async () => {
+      const stamp = new Date().toTimeString().slice(0, 8);
+      setLastSaved(`Đã lưu bản sửa ${stamp}`);
+      notify("info", `Đã lưu transcript (${stamp})`);
+      await invalidateAll();
+    },
+    onError: (err: Error) => handleMutationError(err, "Không thể lưu transcript"),
+  });
+
+  const patchSegmentMutation = useMutation({
+    mutationFn: (vars: {
+      seg: SegmentItem;
+      patch: { tags?: string[]; note?: string; status?: "discarded" | "todo" | "editing" };
+      advance?: boolean;
+      successMsg?: string;
+    }) =>
+      apiFetch<SegmentItem>(`/segments/${vars.seg.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ ...vars.patch, version: vars.seg.version }),
+      }),
+    onSuccess: async (_updated, vars) => {
+      const stamp = new Date().toTimeString().slice(0, 8);
+      setLastSaved(`Đã cập nhật ${stamp}`);
+      if (vars.successMsg) notify("info", vars.successMsg);
+      await invalidateAll();
+      if (vars.advance) advanceNext(segments, vars.seg.id);
+    },
+    onError: (err: Error) => handleMutationError(err, "Không thể cập nhật đoạn"),
+  });
+
+  const speakerRoleMutation = useMutation({
+    mutationFn: (vars: { label: string; role: string }) =>
+      apiFetch(`/audio/${activeAudioId}/speakers/${encodeURIComponent(vars.label)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ role: vars.role }),
+      }),
+    onSuccess: async (_res, vars) => {
+      notify("success", `Đã gán role "${vars.role}" cho ${vars.label}.`);
+      await invalidateAll();
+    },
+    onError: (err: Error) => notify("error", `Lỗi gán role: ${err.message}`),
+  });
+
+  const submitMutation = useMutation({
+    mutationFn: () =>
+      apiFetch(`/audio/${activeAudioId}:submit`, { method: "POST" }),
+    onSuccess: async () => {
+      notify("success", `Đã nộp file "${activeAudio?.name}"!`);
+      await invalidateAll();
+    },
+    onError: (err: Error) => notify("error", err.message),
+  });
+
+  const handleCorrect = useCallback(() => {
+    if (!current || verdictMutation.isPending) return;
+    verdictMutation.mutate({
+      seg: current,
+      verdict: "correct",
+      text: draftText,
+      errorTypes: [],
+    });
+  }, [current, draftText, verdictMutation]);
+
+  const handleIncorrect = useCallback(() => {
+    if (!current || verdictMutation.isPending) return;
+    verdictMutation.mutate({
+      seg: current,
+      verdict: "incorrect",
+      text: draftText,
+      errorTypes: draftErrorTypes,
+    });
+  }, [current, draftText, draftErrorTypes, verdictMutation]);
+
+  const handleDiscard = useCallback(() => {
+    if (!current || patchSegmentMutation.isPending) return;
+    patchSegmentMutation.mutate({
+      seg: current,
+      patch: { status: "discarded" },
+      advance: true,
+      successMsg: `Đã loại bỏ đoạn #${currentIdx + 1}.`,
+    });
+  }, [current, currentIdx, patchSegmentMutation]);
+
+  const handleSaveDraft = useCallback(() => {
+    if (!current || saveTranscriptMutation.isPending) return;
+    saveTranscriptMutation.mutate({ seg: current, text: draftText });
+  }, [current, draftText, saveTranscriptMutation]);
+
+  const handleRoleChange = useCallback(
+    (role: string) => {
+      if (!current?.speaker_local) return;
+      speakerRoleMutation.mutate({ label: current.speaker_local, role });
+    },
+    [current?.speaker_local, speakerRoleMutation],
+  );
+
+  // Keyboard shortcuts with preventDefault()
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -364,31 +484,22 @@ export default function EditorPage() {
 
       if (e.ctrlKey && e.code === "Space") {
         e.preventDefault();
-        setIsPlaying((p) => !p);
+        togglePlay();
       } else if (e.ctrlKey && e.shiftKey && e.key === "Enter") {
         e.preventDefault();
         handleCorrect();
       } else if (e.ctrlKey && !e.shiftKey && e.key === "Enter") {
         e.preventDefault();
         handleIncorrect();
-      } else if (e.ctrlKey && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        handleSplit();
-      } else if (e.ctrlKey && e.key.toLowerCase() === "m") {
-        e.preventDefault();
-        handleMerge();
-      } else if (e.ctrlKey && e.altKey && e.key.toLowerCase() === "n") {
-        e.preventDefault();
-        handleCreate();
       } else if (e.ctrlKey && e.key === "Delete") {
         e.preventDefault();
         handleDiscard();
       } else if (e.ctrlKey && e.key === "[") {
         e.preventDefault();
-        setPlayProgress((p) => Math.max(0, p - 0.15));
+        seekRelative(-2);
       } else if (e.ctrlKey && e.key === "]") {
         e.preventDefault();
-        setPlayProgress((p) => Math.min(1, p + 0.15));
+        seekRelative(2);
       } else if (e.ctrlKey && e.key === "ArrowUp") {
         e.preventDefault();
         setSpeed((s) => Math.min(2.0, Number((s + 0.25).toFixed(2))));
@@ -403,21 +514,61 @@ export default function EditorPage() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    handleCorrect,
-    handleIncorrect,
-    handleSplit,
-    handleMerge,
-    handleCreate,
-    handleDiscard,
-    handleRoleChange,
-  ]);
+  }, [togglePlay, handleCorrect, handleIncorrect, handleDiscard, seekRelative, handleRoleChange]);
 
-  const currentSec = current.startSec + playProgress * (current.endSec - current.startSec);
+  if (audioListQuery.isLoading) {
+    return (
+      <div style={{ display: "grid", placeItems: "center", minHeight: 260 }}>
+        <Spin tip="Đang tải danh sách file..." />
+      </div>
+    );
+  }
+
+  if (audioListQuery.isError) {
+    return (
+      <Alert
+        type="error"
+        showIcon
+        message="Chưa kết nối được Backend API (:8000)"
+        description={(audioListQuery.error as Error).message}
+      />
+    );
+  }
+
+  if (allFiles.length === 0) {
+    return (
+      <Card size="small" style={{ borderColor: "var(--color-border)" }}>
+        <Empty
+          description="Chưa có file audio/video nào trong project. Hãy upload hoặc quét Drop-zone để bắt đầu gán nhãn trên dữ liệu thật."
+        >
+          <Button type="primary" icon={<FolderOpenOutlined />} onClick={() => navigate("/files")}>
+            Tới File &amp; Pipeline
+          </Button>
+        </Empty>
+      </Card>
+    );
+  }
+
+  const peaks = peaksQuery.data?.peaks ?? [];
+  const totalDurS = activeAudio?.duration_s || peaksQuery.data?.duration_s || 1;
+  const playProgressPct = Math.min(100, Math.max(0, (currentTimeSec / totalDurS) * 100));
 
   return (
     <Space direction="vertical" size={12} style={{ width: "100%" }}>
-      {/* Clean file header with live completion progress */}
+      {/* Hidden native audio element connected to real backend stream or MinIO presigned URL */}
+      {mediaQuery.data?.audio_url && (
+        <audio
+          ref={audioRef}
+          src={mediaQuery.data.audio_url}
+          preload="metadata"
+          onTimeUpdate={handleAudioTimeUpdate}
+          onPause={() => setIsPlaying(false)}
+          onEnded={() => setIsPlaying(false)}
+          style={{ display: "none" }}
+        />
+      )}
+
+      {/* Header with file selector and live progress */}
       <div
         style={{
           display: "flex",
@@ -427,14 +578,27 @@ export default function EditorPage() {
           gap: 12,
         }}
       >
-        <Space wrap size={12}>
-          <h1 style={{ fontSize: 18, fontWeight: 700, margin: 0 }}>
-            <span className="mono">aud_0042.wav</span>
-          </h1>
-          <Space size={8} style={{ minWidth: 180 }}>
-            <Progress percent={counts.pct} size="small" style={{ width: 110, margin: 0 }} strokeColor="#0891B2" showInfo={false} />
+        <Space wrap size={10}>
+          <Select
+            aria-label="Chọn file audio"
+            value={activeAudioId ?? undefined}
+            style={{ minWidth: 240 }}
+            onChange={(id) => navigate(`/editor/${id}`)}
+            options={allFiles.map((f) => ({
+              value: f.id,
+              label: `${f.name} (${f.segment_count ?? 0} đoạn)`,
+            }))}
+          />
+          <Space size={8}>
+            <Progress
+              percent={counts.pct}
+              size="small"
+              style={{ width: 100, margin: 0 }}
+              strokeColor="#0891B2"
+              showInfo={false}
+            />
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              Xong {counts.done}/{counts.total} đoạn
+              Xong {counts.done}/{counts.total}
             </Typography.Text>
           </Space>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
@@ -445,116 +609,144 @@ export default function EditorPage() {
         <Space wrap size={8}>
           <Button
             size="small"
+            icon={<ReloadOutlined />}
+            onClick={() => invalidateAll()}
+            loading={segmentsQuery.isFetching}
+          >
+            Tải lại
+          </Button>
+          <Button
+            size="small"
             icon={<LeftOutlined />}
-            disabled={currentIdx === 0}
-            onClick={() => selectSegment(segments[currentIdx - 1])}
+            disabled={!current || currentIdx === 0}
+            onClick={() => current && selectSegment(segments[currentIdx - 1])}
             aria-label="Đoạn trước"
           />
           <Button
             size="small"
             icon={<RightOutlined />}
-            disabled={currentIdx >= segments.length - 1}
-            onClick={() => selectSegment(segments[currentIdx + 1])}
+            disabled={!current || currentIdx >= segments.length - 1}
+            onClick={() => current && selectSegment(segments[currentIdx + 1])}
             aria-label="Đoạn sau"
           />
           <Button size="small" icon={<QuestionCircleOutlined />} onClick={() => setHelpOpen(true)}>
             Phím tắt
           </Button>
-          <Button size="small" icon={<SaveOutlined />} onClick={handleSaveDraft}>
-            Lưu nháp
+          <Button
+            size="small"
+            icon={<SaveOutlined />}
+            disabled={!current}
+            loading={saveTranscriptMutation.isPending}
+            onClick={handleSaveDraft}
+          >
+            Lưu bản sửa
           </Button>
-          <Button type="primary" size="small" icon={<SendOutlined />} onClick={handleSubmitFile}>
+          <Button
+            type="primary"
+            size="small"
+            icon={<SendOutlined />}
+            disabled={segments.length === 0}
+            loading={submitMutation.isPending}
+            onClick={() => submitMutation.mutate()}
+          >
             Nộp file ({counts.pending > 0 ? `còn ${counts.pending}` : "sẵn sàng"})
           </Button>
         </Space>
       </div>
 
-      {/* Top region: Waveform + clean toolbar */}
+      {/* Real waveform peaks card */}
       <Card size="small" style={{ borderColor: "var(--color-border)" }}>
-        <div ref={waveformContainerRef} aria-hidden="true" style={{ display: "none" }} />
         <div
-          aria-label="Vùng waveform và các đoạn speaker"
+          aria-label="Waveform thực từ peaks.json"
           style={{
-            display: "grid",
-            gridTemplateColumns: `repeat(${Math.min(segments.length, 6)}, minmax(110px, 1fr))`,
-            gap: 6,
-            padding: 8,
+            position: "relative",
+            height: 68,
+            display: "flex",
+            alignItems: "center",
+            gap: 2,
+            padding: "8px 10px",
             background: "#F8FAFC",
             borderRadius: "var(--radius-md)",
             border: "1px solid var(--color-border)",
-            overflowX: "auto",
+            cursor: "pointer",
+            overflow: "hidden",
+          }}
+          onClick={(e) => {
+            const el = audioRef.current;
+            if (!el || !totalDurS) return;
+            const rect = e.currentTarget.getBoundingClientRect();
+            const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+            const targetSec = ratio * totalDurS;
+            el.currentTime = targetSec;
+            setCurrentTimeSec(targetSec);
+            const targetMs = targetSec * 1000;
+            const hit = segments.find((s) => targetMs >= s.start_ms && targetMs <= s.end_ms);
+            if (hit) setSelectedId(hit.id);
           }}
         >
-          {segments.map((seg, i) => {
-            const active = seg.id === current.id;
-            const color = seg.speakerLocal === "SPK_2" ? "var(--spk-1)" : "var(--spk-2)";
-            return (
-              <button
-                key={seg.id}
-                type="button"
-                className="wave-seg-btn"
-                onClick={() => selectSegment(seg)}
+          {current && (
+            <div
+              aria-hidden="true"
+              style={{
+                position: "absolute",
+                top: 0,
+                bottom: 0,
+                left: `${(current.start_ms / 1000 / totalDurS) * 100}%`,
+                width: `${Math.max(1, ((current.end_ms - current.start_ms) / 1000 / totalDurS) * 100)}%`,
+                background: "rgba(8, 145, 178, 0.16)",
+                borderLeft: "2px solid #0891B2",
+                borderRight: "2px solid #0891B2",
+                pointerEvents: "none",
+              }}
+            />
+          )}
+          <div
+            aria-hidden="true"
+            style={{
+              position: "absolute",
+              top: 0,
+              bottom: 0,
+              left: `${playProgressPct}%`,
+              width: 2,
+              background: "#DC2626",
+              pointerEvents: "none",
+            }}
+          />
+          {peaks.length > 0 ? (
+            peaks.map((amp, i) => (
+              <span
+                key={i}
+                aria-hidden="true"
                 style={{
-                  border: active ? `2px solid ${color}` : "1px solid #CBD5E1",
-                  borderRadius: 6,
-                  padding: "5px 8px",
-                  background: active ? "var(--color-primary-tint)" : "#FFFFFF",
-                  cursor: "pointer",
-                  textAlign: "left",
+                  flex: 1,
+                  height: `${Math.max(8, Math.round(amp * 100))}%`,
+                  background: "#64748B",
+                  borderRadius: 2,
+                  zIndex: 1,
                 }}
-              >
-                {active && (
-                  <span
-                    className="wave-playhead"
-                    style={{ left: `${Math.min(98, Math.max(2, playProgress * 100))}%` }}
-                    aria-hidden="true"
-                  />
-                )}
-                <div style={{ display: "flex", alignItems: "center", gap: 5, marginBottom: 4 }}>
-                  <span className={`priority-dot priority-dot--${seg.priority}`} aria-hidden="true" />
-                  <span className="mono" style={{ fontSize: 11, fontWeight: 600 }}>
-                    #{seg.index} · {seg.speakerLocal}
-                  </span>
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 2, height: 28 }}>
-                  {SYNTH_WAVE_BARS.slice((i * 11) % 36, ((i * 11) % 36) + 16).map((h, idx) => (
-                    <span
-                      key={idx}
-                      aria-hidden="true"
-                      style={{
-                        flex: 1,
-                        height: `${Math.max(18, h)}%`,
-                        background: active ? color : "#94A3B8",
-                        borderRadius: 2,
-                      }}
-                    />
-                  ))}
-                </div>
-              </button>
-            );
-          })}
+              />
+            ))
+          ) : (
+            <Typography.Text type="secondary" style={{ fontSize: 12, margin: "0 auto" }}>
+              {peaksQuery.isLoading ? "Đang tải waveform peaks.json..." : "Chưa có dữ liệu peaks.json."}
+            </Typography.Text>
+          )}
         </div>
 
-        {/* Clean concise toolbar with tooltips instead of verbose text */}
-        <div
-          role="toolbar"
-          aria-label="Điều khiển phát âm thanh và cắt ghép đoạn"
-          className="editor-toolbar"
-          style={{ marginTop: 8 }}
-        >
+        <div className="editor-toolbar" style={{ marginTop: 8 }}>
           <Tooltip title="Phát / Dừng đoạn đang chọn (Ctrl+Space)">
             <Button
               size="small"
               type={isPlaying ? "primary" : "default"}
               icon={isPlaying ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
-              aria-pressed={isPlaying}
-              onClick={() => setIsPlaying((p) => !p)}
+              disabled={!current || !mediaQuery.data?.audio_url}
+              onClick={togglePlay}
             >
               {isPlaying ? "Dừng" : "Phát"}
             </Button>
           </Tooltip>
           <span className="mono" style={{ fontSize: 12, padding: "0 4px" }}>
-            {formatClock(currentSec)} / {formatClock(current.endSec)}
+            {formatClock(currentTimeSec)} / {formatClock(totalDurS)}
           </span>
           <Select
             size="small"
@@ -568,318 +760,477 @@ export default function EditorPage() {
             }))}
           />
           <span role="separator" aria-orientation="vertical" className="toolbar-sep" />
-          <Tooltip title="Tách đoạn tại giữa đoạn (Ctrl+K)">
-            <Button size="small" icon={<ScissorOutlined />} onClick={handleSplit}>
+          <Tooltip title="Chưa triển khai ở giai đoạn hiện tại (sắp có)">
+            <Button size="small" icon={<ScissorOutlined />} disabled>
               Tách
             </Button>
           </Tooltip>
-          <Tooltip title="Ghép với đoạn kế cùng speaker (Ctrl+M)">
-            <Button size="small" icon={<MergeCellsOutlined />} onClick={handleMerge}>
+          <Tooltip title="Chưa triển khai ở giai đoạn hiện tại (sắp có)">
+            <Button size="small" icon={<MergeCellsOutlined />} disabled>
               Ghép
             </Button>
           </Tooltip>
-          <Tooltip title="Tạo đoạn mới từ vùng chọn (Ctrl+Alt+N)">
-            <Button size="small" icon={<PlusOutlined />} onClick={handleCreate}>
+          <Tooltip title="Chưa triển khai ở giai đoạn hiện tại (sắp có)">
+            <Button size="small" icon={<PlusOutlined />} disabled>
               Tạo mới
             </Button>
           </Tooltip>
           <Tooltip title="Loại bỏ đoạn không phải tiếng nói (Ctrl+Delete)">
-            <Button size="small" danger icon={<DeleteOutlined />} onClick={handleDiscard}>
+            <Button
+              size="small"
+              danger
+              icon={<DeleteOutlined />}
+              disabled={!current}
+              onClick={handleDiscard}
+            >
               Loại bỏ
             </Button>
           </Tooltip>
           <Typography.Text type="secondary" style={{ fontSize: 11, marginLeft: "auto" }}>
-            <kbd className="kbd-key">Ctrl+Space</kbd> phát · <kbd className="kbd-key">Shift+?</kbd> trợ giúp
+            <kbd className="kbd-key">Ctrl+Space</kbd> phát · <kbd className="kbd-key">Ctrl+[ / ]</kbd> ±2s
           </Typography.Text>
         </div>
       </Card>
 
-      {/* 3-Column body */}
-      <Row gutter={[12, 12]}>
-        {/* Left: Segment list */}
-        <Col xs={24} lg={6}>
-          <Card size="small" title={`Danh sách đoạn (${visibleSegments.length})`} style={{ borderColor: "var(--color-border)", height: "100%" }}>
-            <Segmented<SegmentFilter>
-              block
+      {segmentsQuery.isLoading ? (
+        <Card size="small">
+          <Spin tip="Đang tải các đoạn VAD & ASR..." />
+        </Card>
+      ) : segments.length === 0 ? (
+        <Card size="small" style={{ borderColor: "var(--color-border)" }}>
+          <Empty
+            description={
+              activeAudio?.status === "pending"
+                ? "File này đang được pipeline xử lý. Hãy bấm Tải lại sau vài giây."
+                : "Chưa có đoạn thoại nào (Silero VAD không phát hiện lời nói hoặc file chưa chạy xong VAD)."
+            }
+          >
+            <Button onClick={() => navigate("/files")}>Xem chi tiết Pipeline</Button>
+          </Empty>
+        </Card>
+      ) : (
+        <Row gutter={[12, 12]}>
+          {/* Left: Real Segment list */}
+          <Col xs={24} lg={6}>
+            <Card
               size="small"
-              value={filter}
-              onChange={setFilter}
-              style={{ marginBottom: 10 }}
-              options={[
-                { label: `Tất cả (${counts.total})`, value: "all" },
-                { label: `Đỏ (${counts.red})`, value: "red" },
-                { label: `Chưa xong (${counts.pending})`, value: "pending" },
-              ]}
-            />
-            <Space direction="vertical" size={6} style={{ width: "100%" }}>
-              {visibleSegments.map((seg) => {
-                const active = seg.id === current.id;
-                const badge = STATUS_BADGE[seg.localStatus];
-                return (
-                  <button
-                    key={seg.id}
-                    type="button"
-                    onClick={() => selectSegment(seg)}
+              title={`Danh sách đoạn (${visibleSegments.length})`}
+              style={{ borderColor: "var(--color-border)", height: "100%" }}
+            >
+              <Segmented<SegmentFilter>
+                block
+                size="small"
+                value={filter}
+                onChange={setFilter}
+                style={{ marginBottom: 10 }}
+                options={[
+                  { label: `Tất cả (${counts.total})`, value: "all" },
+                  { label: `Đỏ (${counts.red})`, value: "red" },
+                  { label: `Chưa (${counts.pending})`, value: "pending" },
+                ]}
+              />
+              <div style={{ display: "grid", gap: 6, maxHeight: 520, overflowY: "auto" }}>
+                {visibleSegments.map((seg) => {
+                  const realIdx = segments.findIndex((s) => s.id === seg.id) + 1;
+                  const active = seg.id === current?.id;
+                  const badge = getSegBadge(seg);
+                  return (
+                    <button
+                      key={seg.id}
+                      type="button"
+                      onClick={() => selectSegment(seg)}
+                      style={{
+                        width: "100%",
+                        textAlign: "left",
+                        padding: "8px 10px",
+                        borderRadius: "var(--radius-sm)",
+                        border: active
+                          ? "1.5px solid var(--color-primary)"
+                          : "1px solid var(--color-border)",
+                        background: active ? "var(--color-primary-tint)" : "#FFFFFF",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <span className={`priority-dot priority-dot--${seg.priority}`} aria-hidden="true" />
+                        <span className="mono" style={{ fontWeight: 600, fontSize: 12 }}>
+                          #{realIdx} · {formatClock(seg.start_ms / 1000)}–{formatClock(seg.end_ms / 1000)}
+                        </span>
+                        <Tag color={badge.color} style={{ marginLeft: "auto", marginInlineEnd: 0, fontSize: 11 }}>
+                          {badge.label}
+                        </Tag>
+                      </div>
+                      <div style={{ fontSize: 11.5, color: "var(--color-text-muted)", marginTop: 3 }}>
+                        {seg.speaker_local ?? `ch${seg.channel}`}
+                        {seg.role ? ` · ${seg.role}` : ""} · {PRIORITY_TEXT[seg.priority] ?? seg.priority}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </Card>
+          </Col>
+
+          {/* Center: Real ASR text + verdict workspace */}
+          <Col xs={24} lg={12}>
+            {current && (
+              <Card size="small" style={{ borderColor: "var(--color-border)", height: "100%" }}>
+                <Space direction="vertical" size={14} style={{ width: "100%" }}>
+                  {/* Inline quick playback strip right inside the editing card */}
+                  <div
                     style={{
-                      width: "100%",
-                      textAlign: "left",
-                      padding: "8px 10px",
+                      display: "flex",
+                      flexWrap: "wrap",
+                      alignItems: "center",
+                      gap: 8,
+                      padding: "6px 10px",
+                      background: "#F8FAFC",
+                      border: "1px solid var(--color-border)",
                       borderRadius: "var(--radius-sm)",
-                      border: active
-                        ? "1.5px solid var(--color-primary)"
-                        : "1px solid var(--color-border)",
-                      background: active ? "var(--color-primary-tint)" : "#FFFFFF",
-                      cursor: "pointer",
                     }}
                   >
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      <span className={`priority-dot priority-dot--${seg.priority}`} aria-hidden="true" />
-                      <span style={{ fontWeight: 600, fontSize: 12 }}>#{seg.index} · {seg.timeRange}</span>
-                      <Tag color={badge.color} style={{ marginLeft: "auto", marginInlineEnd: 0, fontSize: 11 }}>
-                        {badge.label}
+                    <Tooltip title="Phát / Dừng đoạn đang chọn (Ctrl+Space)">
+                      <Button
+                        size="small"
+                        type={isPlaying ? "primary" : "default"}
+                        icon={isPlaying ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
+                        disabled={!mediaQuery.data?.audio_url}
+                        onClick={togglePlay}
+                      >
+                        {isPlaying ? "Dừng" : "Phát"}
+                      </Button>
+                    </Tooltip>
+                    <Tooltip title="Nghe lại từ đầu đoạn">
+                      <Button
+                        size="small"
+                        icon={<StepBackwardOutlined />}
+                        disabled={!mediaQuery.data?.audio_url}
+                        onClick={replaySegment}
+                      >
+                        Nghe lại
+                      </Button>
+                    </Tooltip>
+                    <Button size="small" disabled={!mediaQuery.data?.audio_url} onClick={() => seekRelative(-2)}>
+                      -2s
+                    </Button>
+                    <Button size="small" disabled={!mediaQuery.data?.audio_url} onClick={() => seekRelative(2)}>
+                      +2s
+                    </Button>
+                    <span className="mono" style={{ fontSize: 12, color: "var(--color-text-muted)", marginLeft: "auto" }}>
+                      {formatClock(currentTimeSec)} / {formatClock(current.end_ms / 1000)}
+                      {" · "}
+                      <Tag style={{ marginInlineEnd: 0, fontSize: 11 }}>
+                        {formatClock(current.start_ms / 1000)}–{formatClock(current.end_ms / 1000)}
                       </Tag>
+                    </span>
+                  </div>
+
+                  <div>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                      <Typography.Text strong style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
+                        Máy nghe (Thinklabs STT v1 · gốc bất biến)
+                      </Typography.Text>
+                      <Space size={6} wrap>
+                        {liveDiff.hasChanges && (
+                          <>
+                            {liveDiff.added > 0 && (
+                              <Tag color="success" style={{ fontSize: 11, marginInlineEnd: 0 }}>
+                                +{liveDiff.added} thêm
+                              </Tag>
+                            )}
+                            {liveDiff.replaced > 0 && (
+                              <Tag color="warning" style={{ fontSize: 11, marginInlineEnd: 0 }}>
+                                ~{liveDiff.replaced} sửa
+                              </Tag>
+                            )}
+                            {liveDiff.deleted > 0 && (
+                              <Tag color="error" style={{ fontSize: 11, marginInlineEnd: 0 }}>
+                                -{liveDiff.deleted} xóa
+                              </Tag>
+                            )}
+                            <Tag color="cyan" style={{ fontSize: 11, marginInlineEnd: 0 }}>
+                              WER ~{liveDiff.werPct}%
+                            </Tag>
+                          </>
+                        )}
+                        {current.model_version && (
+                          <Tag style={{ fontSize: 11, marginInlineEnd: 0 }}>{current.model_version}</Tag>
+                        )}
+                        <Tag color={current.priority === "red" ? "error" : current.priority === "yellow" ? "warning" : "success"}>
+                          Ưu tiên {PRIORITY_TEXT[current.priority] ?? current.priority}
+                        </Tag>
+                      </Space>
                     </div>
-                    <div style={{ fontSize: 12, color: "var(--color-text-muted)", marginTop: 3 }}>
-                      {seg.speakerLocal} · {seg.speakerRole} · {PRIORITY_TEXT[seg.priority]}
+                    <div
+                      style={{
+                        marginTop: 4,
+                        padding: "8px 12px",
+                        borderRadius: "var(--radius-sm)",
+                        background: "#F8FAFC",
+                        border: "1px solid var(--color-border)",
+                        fontSize: 14,
+                        lineHeight: 1.85,
+                      }}
+                    >
+                      {current.asr_text ? (
+                        <span style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: "4px 6px" }}>
+                          {liveDiff.tokens.map((tok, idx) => {
+                            if (tok.op === "equal") {
+                              return <span key={idx}>{tok.original}</span>;
+                            }
+                            if (tok.op === "insert") {
+                              return (
+                                <span key={idx} className="diff-add" title="Thêm từ mới">
+                                  {tok.edited}
+                                </span>
+                              );
+                            }
+                            if (tok.op === "replace") {
+                              return (
+                                <span
+                                  key={idx}
+                                  className="diff-sub"
+                                  title={`Sửa từ: ${tok.original} → ${tok.edited}`}
+                                >
+                                  <span className="diff-sub-old">{tok.original}</span>
+                                  {" → "}
+                                  {tok.edited}
+                                </span>
+                              );
+                            }
+                            return (
+                              <span key={idx} className="diff-del" title="Đã xóa từ">
+                                {tok.original}
+                              </span>
+                            );
+                          })}
+                        </span>
+                      ) : (
+                        <Typography.Text type="secondary">
+                          (Chưa có transcript ASR — kiểm tra VOICE_API_KEY hoặc chạy lại bước ASR)
+                        </Typography.Text>
+                      )}
                     </div>
-                  </button>
-                );
-              })}
-              {visibleSegments.length === 0 && (
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  Không có đoạn nào khớp bộ lọc hiện tại.
-                </Typography.Text>
-              )}
-            </Space>
-          </Card>
-        </Col>
+                    {current.asr_text && (
+                      <Typography.Text type="secondary" style={{ fontSize: 11, display: "block", marginTop: 4 }}>
+                        Chú thích so sánh trực tiếp:{" "}
+                        <span style={{ color: "var(--diff-add-text)", fontWeight: 600 }}>Xanh = Thêm</span>
+                        {" · "}
+                        <span style={{ color: "var(--diff-sub-text)", fontWeight: 600 }}>Vàng = Sửa</span>
+                        {" · "}
+                        <span style={{ color: "var(--diff-del-text)", fontWeight: 600 }}>Đỏ = Xóa</span>
+                        {" (dữ liệu ASR gốc trong DB không đổi)"}
+                      </Typography.Text>
+                    )}
+                  </div>
 
-        {/* Center: Clean editing workspace */}
-        <Col xs={24} lg={12}>
-          <Card size="small" style={{ borderColor: "var(--color-border)", height: "100%" }}>
-            <Space direction="vertical" size={14} style={{ width: "100%" }}>
-              <div>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <Typography.Text strong style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
-                    Máy nghe (ASR gốc · bản chấm Đúng/Sai)
-                  </Typography.Text>
-                  <Tag color={current.priority === "red" ? "error" : current.priority === "yellow" ? "warning" : "success"}>
-                    Ưu tiên {PRIORITY_TEXT[current.priority]}
-                  </Tag>
-                </div>
-                <div
-                  style={{
-                    marginTop: 4,
-                    padding: "8px 12px",
-                    borderRadius: "var(--radius-sm)",
-                    background: "#F8FAFC",
-                    border: "1px solid var(--color-border)",
-                    fontSize: 14,
-                  }}
-                >
-                  {current.asrText}
-                </div>
-              </div>
+                  <div>
+                    <Space size={6}>
+                      <Typography.Text strong style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
+                        Gợi ý LLM (dấu câu / viết hoa)
+                      </Typography.Text>
+                      {!current.llm_text && <Tag color="warning">Not ready</Tag>}
+                    </Space>
+                    <div
+                      style={{
+                        marginTop: 4,
+                        padding: "8px 12px",
+                        borderRadius: "var(--radius-sm)",
+                        background: "#FFFFFF",
+                        border: "1px solid var(--color-border)",
+                        fontSize: 13,
+                      }}
+                    >
+                      {current.llm_text || (
+                        <Typography.Text type="secondary">
+                          Chưa tích hợp endpoint LLM hậu xử lý (không chạy mockup).
+                        </Typography.Text>
+                      )}
+                    </div>
+                  </div>
 
-              <div>
-                <Typography.Text strong style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
-                  Gợi ý dấu câu (LLM · bấm vào từ để phát âm)
-                </Typography.Text>
-                <div
-                  style={{
-                    marginTop: 4,
-                    padding: "8px 12px",
-                    borderRadius: "var(--radius-sm)",
-                    background: "#FFFFFF",
-                    border: "1px solid var(--color-border)",
-                  }}
-                >
-                  {current.llmText ? (
-                    current.llmText.split(" ").map((word, idx) => {
-                      const isChanged = current.changedWords.includes(word);
-                      const isLow = current.lowConfWords.includes(word);
-                      return (
-                        <button
-                          key={`${word}-${idx}`}
-                          type="button"
-                          className={`word-token${isChanged ? " word-token--changed" : ""}${isLow ? " word-token--lowconf" : ""}`}
-                          onClick={() => notify("info", `Phát đoạn âm của từ "${word}"`)}
-                        >
-                          {word}
-                        </button>
-                      );
-                    })
-                  ) : (
-                    <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-                      (Chưa có gợi ý LLM — nhập trực tiếp ở ô bên dưới)
-                    </Typography.Text>
-                  )}
-                </div>
-              </div>
+                  <div>
+                    <label
+                      htmlFor="final-transcript-input"
+                      style={{ fontSize: 12, fontWeight: 700, color: "var(--color-text)" }}
+                    >
+                      Bản cuối (sửa trực tiếp tại đây)
+                    </label>
+                    <Input.TextArea
+                      id="final-transcript-input"
+                      rows={3}
+                      value={draftText}
+                      onChange={(e) => setDraftText(e.target.value)}
+                      style={{ marginTop: 4, fontSize: 15 }}
+                    />
+                  </div>
 
-              <div>
-                <label
-                  htmlFor="final-transcript-input"
-                  style={{ fontSize: 12, fontWeight: 700, color: "var(--color-text)" }}
-                >
-                  Bản cuối (sửa trực tiếp tại đây)
-                </label>
-                <Input.TextArea
-                  id="final-transcript-input"
-                  rows={2}
-                  value={current.finalText}
-                  onChange={(e) => updateCurrent({ finalText: e.target.value })}
-                  style={{ marginTop: 4, fontSize: 15 }}
-                />
-              </div>
+                  <details className="disclosure-box">
+                    <summary>Xem dạng đọc chuẩn hóa (dùng tính WER / TTS)</summary>
+                    <div className="disclosure-body">
+                      {current.text_spoken || "(Chưa có dữ liệu chuẩn hóa)"}
+                    </div>
+                  </details>
 
-              <details className="disclosure-box">
-                <summary>Xem dạng đọc chuẩn hóa (dùng tính WER / TTS)</summary>
-                <div className="disclosure-body">
-                  {current.textSpoken || "(Chưa có dữ liệu chuẩn hóa)"}
-                </div>
-              </details>
+                  <Space wrap size={10}>
+                    <Button
+                      type="default"
+                      size="large"
+                      icon={<CheckOutlined />}
+                      loading={verdictMutation.isPending}
+                      onClick={handleCorrect}
+                      style={{ borderColor: "var(--priority-green)", color: "#15803D", fontWeight: 600 }}
+                    >
+                      Đúng <kbd className="kbd-key" style={{ marginLeft: 4 }}>Ctrl+Shift+Enter</kbd>
+                    </Button>
+                    <Button
+                      danger
+                      type="primary"
+                      size="large"
+                      icon={<CloseOutlined />}
+                      loading={verdictMutation.isPending}
+                      onClick={handleIncorrect}
+                    >
+                      Sai – đã sửa <kbd className="kbd-key" style={{ marginLeft: 4, color: "#0f172a" }}>Ctrl+Enter</kbd>
+                    </Button>
+                  </Space>
 
-              <Space wrap size={10}>
-                <Button
-                  type="default"
-                  size="large"
-                  icon={<CheckOutlined />}
-                  onClick={handleCorrect}
-                  style={{ borderColor: "var(--priority-green)", color: "#15803D", fontWeight: 600 }}
-                >
-                  Đúng <kbd className="kbd-key" style={{ marginLeft: 4 }}>Ctrl+Shift+Enter</kbd>
-                </Button>
-                <Button
-                  danger
-                  type="primary"
-                  size="large"
-                  icon={<CloseOutlined />}
-                  onClick={handleIncorrect}
-                >
-                  Sai – đã sửa <kbd className="kbd-key" style={{ marginLeft: 4, color: "#0f172a" }}>Ctrl+Enter</kbd>
-                </Button>
-              </Space>
-
-              <div>
-                <div style={{ fontSize: 12, color: "var(--color-text-muted)", marginBottom: 6 }}>
-                  Chọn loại lỗi nếu máy nghe sai:
-                </div>
-                <Space wrap size={6}>
-                  {ERROR_TYPE_OPTIONS.map((err) => {
-                    const active = current.errorTypes.includes(err.key);
-                    return (
-                      <button
-                        key={err.key}
-                        type="button"
-                        className="chip-btn chip-btn--danger"
-                        aria-pressed={active}
-                        onClick={() =>
-                          updateCurrent({
-                            errorTypes: active
-                              ? current.errorTypes.filter((k) => k !== err.key)
-                              : [...current.errorTypes, err.key],
-                          })
-                        }
-                      >
-                        {err.label}
-                      </button>
-                    );
-                  })}
+                  <div>
+                    <div style={{ fontSize: 12, color: "var(--color-text-muted)", marginBottom: 6 }}>
+                      Chọn loại lỗi nếu ASR sai (thống kê thật trên Dashboard):
+                    </div>
+                    <Space wrap size={6}>
+                      {ERROR_TYPE_OPTIONS.map((err) => {
+                        const active = draftErrorTypes.includes(err.key);
+                        return (
+                          <button
+                            key={err.key}
+                            type="button"
+                            className="chip-btn chip-btn--danger"
+                            aria-pressed={active}
+                            onClick={() =>
+                              setDraftErrorTypes((prev) =>
+                                active ? prev.filter((k) => k !== err.key) : [...prev, err.key],
+                              )
+                            }
+                          >
+                            {err.label}
+                          </button>
+                        );
+                      })}
+                    </Space>
+                  </div>
                 </Space>
-              </div>
-            </Space>
-          </Card>
-        </Col>
+              </Card>
+            )}
+          </Col>
 
-        {/* Right: Speaker role, tags, notes, guide link */}
-        <Col xs={24} lg={6}>
-          <Card size="small" style={{ borderColor: "var(--color-border)", height: "100%" }}>
-            <Space direction="vertical" size={14} style={{ width: "100%" }}>
-              <div>
-                <label htmlFor="speaker-role-select" style={{ fontSize: 12, fontWeight: 600 }}>
-                  Role của {current.speakerLocal} (cả file)
-                </label>
-                <Select
-                  id="speaker-role-select"
-                  value={current.speakerRole}
-                  onChange={handleRoleChange}
-                  style={{ width: "100%", marginTop: 4 }}
-                  options={SPEAKER_ROLE_OPTIONS.map((opt) => ({
-                    value: opt.label,
-                    label: `${opt.label} (${opt.shortcut})`,
-                  }))}
-                />
-              </div>
+          {/* Right: Speaker role, tags, note */}
+          <Col xs={24} lg={6}>
+            {current && (
+              <Card size="small" style={{ borderColor: "var(--color-border)", height: "100%" }}>
+                <Space direction="vertical" size={14} style={{ width: "100%" }}>
+                  <div>
+                    <label htmlFor="speaker-role-select" style={{ fontSize: 12, fontWeight: 600 }}>
+                      Role của {current.speaker_local ?? `ch${current.channel}`} (cả file)
+                    </label>
+                    <Select
+                      id="speaker-role-select"
+                      allowClear
+                      placeholder="Chọn role..."
+                      value={current.role ?? undefined}
+                      onChange={(val) => val && handleRoleChange(val)}
+                      loading={speakerRoleMutation.isPending}
+                      style={{ width: "100%", marginTop: 4 }}
+                      options={SPEAKER_ROLE_OPTIONS.map((opt) => ({
+                        value: opt.label,
+                        label: `${opt.label} (${opt.shortcut})`,
+                      }))}
+                    />
+                  </div>
 
-              <div>
-                <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>Tag đoạn</div>
-                <Space wrap size={6}>
-                  {SEGMENT_TAG_OPTIONS.map((tag) => {
-                    const active = current.tags.includes(tag);
-                    return (
-                      <button
-                        key={tag}
-                        type="button"
-                        className="chip-btn"
-                        aria-pressed={active}
-                        onClick={() =>
-                          updateCurrent({
-                            tags: active
-                              ? current.tags.filter((t) => t !== tag)
-                              : [...current.tags, tag],
-                          })
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>Tag đoạn</div>
+                    <Space wrap size={6}>
+                      {SEGMENT_TAG_OPTIONS.map((tag) => {
+                        const active = (current.tags ?? []).includes(tag);
+                        return (
+                          <button
+                            key={tag}
+                            type="button"
+                            className="chip-btn"
+                            aria-pressed={active}
+                            onClick={() =>
+                              patchSegmentMutation.mutate({
+                                seg: current,
+                                patch: {
+                                  tags: active
+                                    ? current.tags.filter((t) => t !== tag)
+                                    : [...current.tags, tag],
+                                },
+                              })
+                            }
+                          >
+                            {tag}
+                          </button>
+                        );
+                      })}
+                    </Space>
+                    {(current.tags ?? []).includes("thông tin cá nhân") && (
+                      <Alert
+                        style={{ marginTop: 8 }}
+                        type="info"
+                        showIcon
+                        message="Đoạn này sẽ tự động bị loại khi export STT mặc định."
+                      />
+                    )}
+                  </div>
+
+                  <div>
+                    <label htmlFor="seg-note-input" style={{ fontSize: 12, fontWeight: 600 }}>
+                      Ghi chú
+                    </label>
+                    <Input.TextArea
+                      id="seg-note-input"
+                      rows={2}
+                      value={draftNote}
+                      onChange={(e) => setDraftNote(e.target.value)}
+                      onBlur={() => {
+                        if (draftNote !== (current.note ?? "")) {
+                          patchSegmentMutation.mutate({
+                            seg: current,
+                            patch: { note: draftNote },
+                            successMsg: "Đã lưu ghi chú đoạn.",
+                          });
                         }
-                      >
-                        {tag}
-                      </button>
-                    );
-                  })}
+                      }}
+                      placeholder="Ví dụ: nói nhỏ, có tiếng xe ngoài"
+                      style={{ marginTop: 4 }}
+                    />
+                  </div>
+
+                  <div
+                    style={{
+                      padding: "8px 10px",
+                      background: "#F8FAFC",
+                      borderRadius: "var(--radius-sm)",
+                      border: "1px solid var(--color-border)",
+                      fontSize: 12,
+                    }}
+                  >
+                    <div className="mono" style={{ color: "var(--color-text-muted)", marginBottom: 6 }}>
+                      VAD: {formatClock(current.vad_start_ms / 1000)}–{formatClock(current.vad_end_ms / 1000)} · v{current.version}
+                    </div>
+                    <Link to="/guide#rules" style={{ fontWeight: 600 }}>
+                      Xem quy tắc Đỏ/Vàng/Xanh &amp; nút Đúng →
+                    </Link>
+                  </div>
                 </Space>
-                {current.tags.includes("thông tin cá nhân") && (
-                  <Alert
-                    style={{ marginTop: 8 }}
-                    type="info"
-                    showIcon
-                    message="Đoạn này sẽ tự động bị loại khi export STT mặc định."
-                  />
-                )}
-              </div>
-
-              <div>
-                <label htmlFor="seg-note-input" style={{ fontSize: 12, fontWeight: 600 }}>
-                  Ghi chú cho người duyệt
-                </label>
-                <Input.TextArea
-                  id="seg-note-input"
-                  rows={2}
-                  value={current.note}
-                  onChange={(e) => updateCurrent({ note: e.target.value })}
-                  placeholder="Ví dụ: nói nhỏ, có tiếng xe ngoài"
-                  style={{ marginTop: 4 }}
-                />
-              </div>
-
-              <div
-                style={{
-                  padding: "8px 10px",
-                  background: "#F8FAFC",
-                  borderRadius: "var(--radius-sm)",
-                  border: "1px solid var(--color-border)",
-                  fontSize: 12,
-                }}
-              >
-                <div className="mono" style={{ color: "var(--color-text-muted)", marginBottom: 6 }}>
-                  SNR: {current.snrDb} dB · v{current.version}
-                </div>
-                <Link to="/guide#rules" style={{ fontWeight: 600 }}>
-                  Xem quy tắc Đỏ/Vàng/Xanh &amp; nút Đúng →
-                </Link>
-              </div>
-            </Space>
-          </Card>
-        </Col>
-      </Row>
+              </Card>
+            )}
+          </Col>
+        </Row>
+      )}
     </Space>
   );
 }

@@ -11,6 +11,8 @@
 - Generate API types: `npm --prefix frontend run gen:api`
 - Frontend dev server: `npm --prefix frontend run dev`
 - Frontend typecheck: `npm --prefix frontend run typecheck`
+- Start Stage 0 infra (PG/Redis/MinIO): `docker compose -f infra/docker-compose.stage0.yml --env-file .env up -d`
+- Sync media via CLI: `uv run python -m voice_api.cli.sync_ingest dropzone|minio --project <id>`
 - Frontend build: `npm --prefix frontend run build`
 
 ## Hard Conventions & Landmines
@@ -23,7 +25,8 @@
 - **Editor shortcuts on Windows**: Always call `preventDefault()` and test Chrome/Edge with Unikey/EVKey. Default Create Segment to `Ctrl+Alt+N` (browsers hijack `Ctrl+Shift+N` for incognito), with user keymap customization supported per v3.
 - **Button "Đúng" rule (v3)**: ASR has zero word errors (ignoring punctuation/case). Final text uses LLM line if LLM changed only punctuation/case; otherwise uses raw ASR line.
 - **Python tooling**: Always use `uv` workspace commands, never global `pip`.
-- **Current scope**: No `docker-compose.yml` or GitHub Actions CI yet (planned incrementally in `docs/infra/docker-compose-plan.md`).
+- **Dual-endpoint MinIO & Video Extract-only**: Use `MINIO_INTERNAL_ENDPOINT` for backend/worker traffic and `MINIO_PUBLIC_ENDPOINT` strictly to sign browser SigV4 presigned URLs (CORS + `HEAD` + `HTTP 206 Range`). Videos (`.mp4/.mov/.mkv/.webm/...`) use `ffmpeg -vn` extract-only (never duplicate raw video into `audio` bucket).
+- **Current scope**: Stage 0 Compose (`infra/docker-compose.stage0.yml`) is ready; full Stage 1–3 app Compose & GitHub Actions CI are deferred (see `docs/infra/docker-compose-plan.md`).
 
 ## Memory Bank & Docs (Load on Demand)
 - Architecture & invariants: `.agents/memory/architecture.md`

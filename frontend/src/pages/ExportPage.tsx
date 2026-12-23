@@ -1,23 +1,43 @@
 import { DownloadOutlined } from "@ant-design/icons";
-import { Alert, Button, Card, Checkbox, Col, Radio, Row, Space, Typography } from "antd";
+import { useQuery } from "@tanstack/react-query";
+import { Alert, Button, Card, Checkbox, Col, Radio, Row, Space, Tooltip, Typography } from "antd";
 import { useState } from "react";
 
-import { useRolePreview } from "../context/RolePreviewContext";
+import { apiFetch } from "../api/client";
+import type { components } from "../api/schema";
+
+type ProjectStatsResponse = components["schemas"]["ProjectStatsResponse"];
+
+const PROJECT_ID = "proj_01";
 
 export default function ExportPage() {
-  const { notify } = useRolePreview();
   const [format, setFormat] = useState<"stt" | "rttm" | "asr_eval">("stt");
   const [filters, setFilters] = useState<string[]>(["exclude_pii", "split_by_file"]);
 
+  const statsQuery = useQuery<ProjectStatsResponse>({
+    queryKey: ["project-stats", PROJECT_ID],
+    queryFn: () => apiFetch<ProjectStatsResponse>(`/projects/${PROJECT_ID}/stats`),
+    retry: 1,
+  });
+
+  const stats = statsQuery.data;
+
   const manifestPreview = {
     schema_version: 1,
+    project_id: PROJECT_ID,
     format,
     statuses: format === "rttm" ? ["approved", "accepted", "discarded"] : ["approved", "accepted"],
     exclude_tags: filters.includes("exclude_pii") ? ["thông tin cá nhân"] : [],
     split_strategy: filters.includes("split_by_file") ? "by_audio_file (80/10/10)" : "none",
     separate_synthetic: filters.includes("separate_synth"),
-    estimated_hours: 12.4,
-    estimated_speakers: 14,
+    real_totals: {
+      files: stats?.files.total ?? 0,
+      segments: stats?.segments.total ?? 0,
+      labeled_segments: stats?.segments.labeled_count ?? 0,
+      accepted_segments: stats?.segments.by_status?.accepted ?? 0,
+      total_duration_hours: stats?.files.total_duration_hours ?? 0,
+      speakers_count: stats?.speakers_count ?? 0,
+    },
   };
 
   return (
@@ -25,9 +45,13 @@ export default function ExportPage() {
       <div>
         <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>QA &amp; Export Dataset</h1>
         <Typography.Text type="secondary">
-          Chỉ xuất đoạn đã duyệt hoặc chấp nhận, luôn kèm manifest.json để tái lập dữ liệu huấn luyện
+          Số liệu thực tế từ project {PROJECT_ID}. Chỉ xuất đoạn đã duyệt hoặc chấp nhận, luôn kèm manifest.json.
         </Typography.Text>
       </div>
+
+      {statsQuery.isError && (
+        <Alert type="error" showIcon message={(statsQuery.error as Error).message} />
+      )}
 
       <Row gutter={[12, 12]}>
         <Col xs={24} lg={13}>
@@ -53,22 +77,20 @@ export default function ExportPage() {
               <Alert
                 type="info"
                 showIcon
-                message="Export STT tương thích trực tiếp với NeMo và datasets.load_dataset('json', ...). Export RTTM chấm được bằng pyannote.metrics."
+                message="Worker đóng gói export (JSONL/RTTM/CSV) chưa triển khai. Hiện tại bạn có thể xem trước số liệu thật trong manifest.json ở bên phải."
               />
 
-              <Button
-                type="primary"
-                icon={<DownloadOutlined />}
-                onClick={() => notify("success", `Đã tạo yêu cầu export định dạng ${format.toUpperCase()} (bản mẫu)`)}
-              >
-                Tạo snapshot export
-              </Button>
+              <Tooltip title="Worker export chưa triển khai">
+                <Button type="primary" icon={<DownloadOutlined />} disabled>
+                  Tạo snapshot export (sắp có)
+                </Button>
+              </Tooltip>
             </Space>
           </Card>
         </Col>
 
         <Col xs={24} lg={11}>
-          <Card size="small" title="Xem trước manifest.json" style={{ borderColor: "var(--color-border)", height: "100%" }}>
+          <Card size="small" title="Xem trước manifest.json (số liệu thật)" style={{ borderColor: "var(--color-border)", height: "100%" }}>
             <pre
               className="mono"
               style={{

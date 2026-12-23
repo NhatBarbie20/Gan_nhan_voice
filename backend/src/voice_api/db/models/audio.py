@@ -20,6 +20,10 @@ from voice_api.db.base import Base, JsonType, generate_id, utc_now
 
 class AudioFile(Base):
     __tablename__ = "audio_files"
+    __table_args__ = (
+        Index("ix_audio_files_project_hash", "project_id", "content_hash"),
+        Index("ix_audio_files_project_source_key", "project_id", "source_key"),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=generate_id)
     project_id: Mapped[str] = mapped_column(
@@ -35,6 +39,10 @@ class AudioFile(Base):
     codec: Mapped[str | None] = mapped_column(String(64), nullable=True)
     snr_db: Mapped[float | None] = mapped_column(Float, nullable=True)
     source: Mapped[str] = mapped_column(String(64), nullable=False, default="upload")
+    source_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    media_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="audio")
+    original_ext: Mapped[str | None] = mapped_column(String(16), nullable=True)
     recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     consent_ok: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     synthetic: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

@@ -42,7 +42,9 @@ Toàn bộ chạy **100% on-premise**: không gọi API ngoài, trọng số mod
 
 ## 3. Pipeline bán tự động 6 bước
 
-1. **Chuẩn hóa**: `ffmpeg` → WAV 16 kHz mono 16-bit (stereo tách riêng từng kênh, giữ bản gốc cho TTS), đo WADA-SNR, độ dài, âm lượng, số kênh, tạo peaks cho waveform.
+1. **Chuẩn hóa**: `ffmpeg` → nhận audio (`.wav`, `.mp3`, `.m4a`, `.flac`, `.ogg`, `.opus`, `.aac`, `.wma`, `.amr`, `.aiff`) và **video extract-only** (`.mp4`, `.mov`, `.mkv`, `.webm`, `.avi`, `.m4v`, `.ts`, `.3gp` — tách audio bằng `ffmpeg -vn`, giữ audio gốc lossless cho TTS v1.1, không copy video nặng sang bucket `audio`). Xuất WAV 16 kHz mono 16-bit (stereo tách riêng từng kênh), đo WADA-SNR, độ dài, âm lượng, số kênh, tạo peaks cho waveform.
+   - **Đường vào dữ liệu (Ingest)**: (1) Thư mục Drop-zone trên server (`/srv/voicelabel/incoming/<project_id>/`) + Sync API/CLI; (2) Bucket MinIO `incoming/<project_id>/` (`mc mirror`) + Webhook/Sync API; (3) Upload lẻ trên web.
+   - **Dual-endpoint MinIO**: tách `MINIO_INTERNAL_ENDPOINT` (API/Worker nội bộ) và `MINIO_PUBLIC_ENDPOINT` (ký Presigned URL SigV4 cho trình duyệt, TTL 15 phút, bật CORS + `HEAD` + `HTTP 206 Range`).
 2. **Cắt đoạn (VAD)**: Silero VAD cắt tại khoảng lặng ≥ 300 ms; độ dài mục tiêu 3–15 s, tối đa 20 s, đệm 150 ms hai đầu. Lưu cả biên VAD gốc (cho RTTM) và biên đã đệm (cho STT/TTS). Đoạn < 1 s gộp vào đoạn kề cùng speaker nếu cách < 300 ms.
 3. **Diarization (tùy chọn)**: `pyannote community-1` (trọng số tải sẵn) gán `SPK_1`, `SPK_2…`, đánh dấu `overlap_regions`, tách đoạn tại điểm đổi speaker. File stereo bỏ qua bước này, dùng kênh làm speaker.
 4. **ASR trên CPU**: Model STT int8 (faster-whisper hoặc sherpa-onnx, chốt sau benchmark task B5), trả word timestamps + xác suất từng từ (thiếu thì forced alignment). Đây là bản được chấm Đúng/Sai.

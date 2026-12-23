@@ -22,6 +22,7 @@ tags:
   - name: exports
   - name: audit
   - name: tts
+  - name: ingest
 
 paths:
   /auth/login:
@@ -70,9 +71,15 @@ paths:
   /users:
     get:
       tags: [users]
-      summary: Danh sách tài khoản (Super admin)
+      summary: Danh sách tài khoản từ DB
       responses:
-        '200': { description: List of users }
+        '200':
+          description: List of users
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/UserSummary' }
         '403': { $ref: '#/components/responses/Forbidden' }
     post:
       tags: [users]
@@ -94,9 +101,15 @@ paths:
   /models:
     get:
       tags: [models]
-      summary: Danh sách model cục bộ (VAD/Diar/ASR/LLM/TTS)
+      summary: Trạng thái thực tế của các engine/model cục bộ và API
       responses:
-        '200': { description: Model list }
+        '200':
+          description: Model runtime status list
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ModelRuntimeStatus' }
     patch:
       tags: [models]
       summary: Bật/tắt model & cấu hình CPU threads (Super admin)
@@ -180,43 +193,171 @@ paths:
   /projects/{project_id}/audio:
     get:
       tags: [audio]
-      summary: Danh sách file audio trong project
+      summary: Danh sách file audio/video trong project kèm artifacts đã lưu & 6 bước pipeline
       parameters:
         - $ref: '#/components/parameters/ProjectId'
       responses:
-        '200': { description: Audio list }
+        '200':
+          description: Audio list with artifacts and job states
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/AudioFileDetail' }
     post:
       tags: [audio]
-      summary: Upload audio (WAV/MP3/M4A) kèm transcript cũ tùy chọn
+      summary: Upload audio/video (extract-only) và chạy pipeline 6 bước nền
       parameters:
         - $ref: '#/components/parameters/ProjectId'
       responses:
-        '201': { description: Upload accepted, pipeline queued }
+        '201':
+          description: Upload accepted, pipeline queued
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AudioFileDetail' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /projects/{project_id}/audio:batch-delete:
+    post:
+      tags: [audio]
+      summary: Xóa hàng loạt file audio/video thuộc project (giữ nguyên Drop-zone / MinIO incoming)
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchDeleteAudioRequest'
+      responses:
+        '200':
+          description: Kết quả xóa hàng loạt
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BatchDeleteAudioResponse' }
+        '404': { description: Không tìm thấy project }
+
+  /projects/{project_id}/ingest/dropzone:sync:
+    post:
+      tags: [ingest]
+      summary: Quét thư mục Drop-zone trên server và đẩy job normalize (chống Path Traversal & dedup SHA-256)
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IngestSyncRequest'
+      responses:
+        '200':
+          description: Kết quả quét và xếp hàng normalize
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IngestSyncResponse' }
+        '400': { description: Đường dẫn không hợp lệ hoặc Drop-zone đang tắt }
+        '404': { description: Không tìm thấy project }
+
+  /projects/{project_id}/ingest/minio:sync:
+    post:
+      tags: [ingest]
+      summary: Quét bucket MinIO incoming/<project_id>/ và đẩy job normalize (chống trùng theo key/ETag)
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MinioSyncRequest'
+      responses:
+        '200':
+          description: Kết quả quét và xếp hàng normalize
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IngestSyncResponse' }
+        '404': { description: Không tìm thấy project }
+
+  /webhooks/minio:
+    post:
+      tags: [ingest]
+      security: []
+      summary: Nhận sự kiện s3:ObjectCreated từ MinIO bucket incoming/ (xác thực Bearer MINIO_WEBHOOK_TOKEN)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Sự kiện đã xử lý idempotent
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IngestSyncResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
 
   /projects/{project_id}/stats:
     get:
       tags: [projects]
-      summary: Số liệu Dashboard theo vai trò
+      summary: Thống kê thật của project (file, đoạn VAD, ASR, lỗi)
       parameters:
         - $ref: '#/components/parameters/ProjectId'
       responses:
-        '200': { description: Stats payload }
+        '200':
+          description: Real project stats payload
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProjectStatsResponse' }
 
   /projects/{project_id}/audit-logs:
     get:
       tags: [audit]
-      summary: Audit log theo project
+      summary: Audit log thật theo project
       parameters:
         - $ref: '#/components/parameters/ProjectId'
       responses:
-        '200': { description: Audit entries }
+        '200':
+          description: Audit entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/AuditLogEntry' }
         '403': { $ref: '#/components/responses/Forbidden' }
+
+  /audio/{audio_id}:
+    get:
+      tags: [audio]
+      summary: Chi tiết một file audio/video
+      parameters:
+        - $ref: '#/components/parameters/AudioId'
+      responses:
+        '200':
+          description: Audio file detail
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AudioFileDetail' }
+        '404': { description: Không tìm thấy file audio }
+    delete:
+      tags: [audio]
+      summary: Xóa file audio/video cùng dữ liệu phụ thuộc DB và artifact chuẩn hóa (giữ nguyên nguồn)
+      parameters:
+        - $ref: '#/components/parameters/AudioId'
+      responses:
+        '200':
+          description: Đã xóa file audio
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeleteAudioResponse' }
+        '404': { description: Không tìm thấy file audio }
 
   /audio/{audio_id}/media:
     get:
       tags: [audio]
-      summary: Lấy presigned URL nghe audio + peaks (hết hạn 15 phút)
+      summary: Lấy URL nghe audio + peaks (MinIO presigned 15 phút hoặc local stream)
       parameters:
         - $ref: '#/components/parameters/AudioId'
       responses:
@@ -225,12 +366,37 @@ paths:
           content:
             application/json:
               schema:
+                $ref: '#/components/schemas/AudioMediaResponse'
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /audio/{audio_id}/stream:
+    get:
+      tags: [audio]
+      summary: Stream file audio chuẩn hóa cục bộ (hỗ trợ Range)
+      parameters:
+        - $ref: '#/components/parameters/AudioId'
+      responses:
+        '200': { description: Audio WAV stream }
+        '404': { description: Không tìm thấy file audio }
+
+  /audio/{audio_id}/peaks:
+    get:
+      tags: [audio]
+      summary: Lấy dữ liệu peaks.json cho waveform
+      parameters:
+        - $ref: '#/components/parameters/AudioId'
+      responses:
+        '200':
+          description: Peaks payload
+          content:
+            application/json:
+              schema:
                 type: object
                 properties:
-                  audio_url: { type: string }
-                  peaks_url: { type: string }
-                  expires_in_s: { type: integer, example: 900 }
-        '403': { $ref: '#/components/responses/Forbidden' }
+                  peaks:
+                    type: array
+                    items: { type: number }
+                  duration_s: { type: number }
 
   /audio/{audio_id}/transcripts:import:
     post:
@@ -603,6 +769,11 @@ components:
         tags:
           type: array
           items: { type: string }
+        note: { type: string }
+        verdict: { type: string, nullable: true }
+        error_types:
+          type: array
+          items: { type: string }
         asr_text: { type: string, nullable: true }
         llm_text: { type: string, nullable: true }
         current_text: { type: string, nullable: true }
@@ -661,3 +832,257 @@ components:
         segment_id: { type: string }
         decision: { type: string, enum: [approve, reject] }
         reason: { type: string, nullable: true }
+
+    IngestSyncRequest:
+      type: object
+      properties:
+        subdir: { type: string, default: "" }
+        dry_run: { type: boolean, default: false }
+        consent_ok: { type: boolean, default: true }
+
+    MinioSyncRequest:
+      type: object
+      properties:
+        prefix: { type: string, default: "" }
+        dry_run: { type: boolean, default: false }
+        consent_ok: { type: boolean, default: true }
+
+    BatchDeleteAudioRequest:
+      type: object
+      required: [audio_ids]
+      properties:
+        audio_ids:
+          type: array
+          minItems: 1
+          items: { type: string }
+
+    DeleteAudioResponse:
+      type: object
+      required: [deleted, id, name]
+      properties:
+        deleted: { type: boolean }
+        id: { type: string }
+        name: { type: string }
+
+    BatchDeleteAudioResponse:
+      type: object
+      required: [deleted_count, deleted_ids]
+      properties:
+        deleted_count: { type: integer }
+        deleted_ids:
+          type: array
+          items: { type: string }
+
+    IngestItemPreview:
+      type: object
+      required: [name, source_key, media_kind, original_ext, size_bytes, action]
+      properties:
+        name: { type: string }
+        source_key: { type: string }
+        media_kind: { type: string, enum: [audio, video, unknown] }
+        original_ext: { type: string }
+        size_bytes: { type: integer }
+        action: { type: string, enum: [queued, would_queue, duplicate, unsupported] }
+        reason: { type: string }
+
+    IngestSyncResponse:
+      type: object
+      required: [source, project_id, scanned, queued, skipped_duplicate, skipped_unsupported]
+      properties:
+        source: { type: string, enum: [dropzone, minio_sync, minio_webhook] }
+        project_id: { type: string }
+        scanned: { type: integer }
+        queued: { type: integer }
+        skipped_duplicate: { type: integer }
+        skipped_unsupported: { type: integer }
+        audio_ids:
+          type: array
+          items: { type: string }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/IngestItemPreview' }
+        errors:
+          type: array
+          items: { type: string }
+
+    AudioArtifact:
+      type: object
+      required: [kind, label, uri]
+      properties:
+        kind: { type: string, enum: [original, archival_audio, wav_16k, peaks] }
+        label: { type: string }
+        uri: { type: string }
+
+    PipelineJobStatus:
+      type: object
+      required: [step, state]
+      properties:
+        step: { type: string }
+        state: { type: string }
+        error: { type: string, nullable: true }
+        started_at: { type: string, format: date-time, nullable: true }
+        finished_at: { type: string, format: date-time, nullable: true }
+        duration_ms: { type: integer, nullable: true }
+
+    AudioFileDetail:
+      type: object
+      required: [id, project_id, name, source, media_kind, status, artifacts, jobs]
+      properties:
+        id: { type: string }
+        project_id: { type: string }
+        name: { type: string }
+        source: { type: string }
+        source_key: { type: string, nullable: true }
+        content_hash: { type: string, nullable: true }
+        media_kind: { type: string }
+        original_ext: { type: string, nullable: true }
+        status: { type: string }
+        duration_s: { type: number, nullable: true }
+        sample_rate: { type: integer, nullable: true }
+        channels: { type: integer }
+        codec: { type: string, nullable: true }
+        snr_db: { type: number, nullable: true }
+        consent_ok: { type: boolean }
+        created_at: { type: string, format: date-time, nullable: true }
+        segment_count: { type: integer, default: 0 }
+        artifacts:
+          type: array
+          items: { $ref: '#/components/schemas/AudioArtifact' }
+        jobs:
+          type: array
+          items: { $ref: '#/components/schemas/PipelineJobStatus' }
+
+    FileStatsSummary:
+      type: object
+      required: [total, audio_count, video_count, total_duration_s, total_duration_hours, by_status]
+      properties:
+        total: { type: integer }
+        audio_count: { type: integer }
+        video_count: { type: integer }
+        total_duration_s: { type: number }
+        total_duration_hours: { type: number }
+        by_status: { type: object, additionalProperties: { type: integer } }
+
+    SegmentStatsSummary:
+      type: object
+      required: [total, total_speech_s, avg_duration_s, with_asr_text, empty_asr_text, with_human_edit, labeled_count, by_priority, by_status]
+      properties:
+        total: { type: integer }
+        total_speech_s: { type: number }
+        avg_duration_s: { type: number }
+        with_asr_text: { type: integer }
+        empty_asr_text: { type: integer }
+        with_human_edit: { type: integer }
+        labeled_count: { type: integer }
+        by_priority: { type: object, additionalProperties: { type: integer } }
+        by_status: { type: object, additionalProperties: { type: integer } }
+
+    AsrErrorBreakdownItem:
+      type: object
+      required: [error_type, count, pct]
+      properties:
+        error_type: { type: string }
+        count: { type: integer }
+        pct: { type: number }
+
+    AsrEvalSummary:
+      type: object
+      required: [judged_count, correct_count, incorrect_count, error_breakdown]
+      properties:
+        judged_count: { type: integer }
+        correct_count: { type: integer }
+        incorrect_count: { type: integer }
+        accuracy_pct: { type: number, nullable: true }
+        avg_wer: { type: number, nullable: true }
+        error_breakdown:
+          type: array
+          items: { $ref: '#/components/schemas/AsrErrorBreakdownItem' }
+
+    PipelineStepStat:
+      type: object
+      required: [step, succeeded, running, queued, failed, not_ready, skipped]
+      properties:
+        step: { type: string }
+        succeeded: { type: integer }
+        running: { type: integer }
+        queued: { type: integer }
+        failed: { type: integer }
+        not_ready: { type: integer }
+        skipped: { type: integer }
+        avg_duration_ms: { type: integer, nullable: true }
+
+    RecentAudioSummary:
+      type: object
+      required: [id, name, media_kind, source, status, segment_count]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        media_kind: { type: string }
+        source: { type: string }
+        status: { type: string }
+        duration_s: { type: number, nullable: true }
+        segment_count: { type: integer }
+        created_at: { type: string, format: date-time, nullable: true }
+
+    ProjectStatsResponse:
+      type: object
+      required: [project_id, project_name, files, segments, asr_eval, speakers_count, pipeline, recent_files]
+      properties:
+        project_id: { type: string }
+        project_name: { type: string }
+        files: { $ref: '#/components/schemas/FileStatsSummary' }
+        segments: { $ref: '#/components/schemas/SegmentStatsSummary' }
+        asr_eval: { $ref: '#/components/schemas/AsrEvalSummary' }
+        speakers_count: { type: integer }
+        pipeline:
+          type: array
+          items: { $ref: '#/components/schemas/PipelineStepStat' }
+        recent_files:
+          type: array
+          items: { $ref: '#/components/schemas/RecentAudioSummary' }
+
+    AudioMediaResponse:
+      type: object
+      required: [audio_url, peaks_url, expires_in_s, channels]
+      properties:
+        audio_url: { type: string }
+        peaks_url: { type: string }
+        expires_in_s: { type: integer }
+        duration_s: { type: number, nullable: true }
+        sample_rate: { type: integer, nullable: true }
+        channels: { type: integer }
+
+    ModelRuntimeStatus:
+      type: object
+      required: [key, kind, name, status, detail]
+      properties:
+        key: { type: string }
+        kind: { type: string }
+        name: { type: string }
+        status: { type: string, enum: [ready, not_ready, missing] }
+        detail: { type: string }
+
+    AuditLogEntry:
+      type: object
+      required: [id, entity, entity_id, action]
+      properties:
+        id: { type: string }
+        project_id: { type: string, nullable: true }
+        user_id: { type: string, nullable: true }
+        entity: { type: string }
+        entity_id: { type: string }
+        action: { type: string }
+        before: { type: object, nullable: true, additionalProperties: true }
+        after: { type: object, nullable: true, additionalProperties: true }
+        at: { type: string, format: date-time, nullable: true }
+
+    UserSummary:
+      type: object
+      required: [id, email, full_name, is_super_admin, active]
+      properties:
+        id: { type: string }
+        email: { type: string }
+        full_name: { type: string }
+        is_super_admin: { type: boolean }
+        active: { type: boolean }
+        created_at: { type: string, format: date-time, nullable: true }

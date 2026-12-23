@@ -40,6 +40,7 @@ export function App() {
                     <Routes>
                       <Route path="/" element={<DashboardPage />} />
                       <Route path="/queue" element={<QueuePage />} />
+                      <Route path="/editor" element={<EditorPage />} />
                       <Route path="/editor/:audioId" element={<EditorPage />} />
                       <Route path="/review" element={<ReviewPage />} />
                       <Route path="/projects" element={<ProjectsPage />} />

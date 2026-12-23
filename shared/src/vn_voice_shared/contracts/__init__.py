@@ -1,5 +1,16 @@
 """Package exports for shared contracts."""
 
+from .media import (
+    AUDIO_EXTENSIONS,
+    IGNORED_TEMP_SUFFIXES,
+    SUPPORTED_MEDIA_EXTENSIONS,
+    VIDEO_EXTENSIONS,
+    MediaKind,
+    build_ffmpeg_16k_cmd,
+    build_ffmpeg_extract_audio_cmd,
+    classify_media_kind,
+    is_supported_media,
+)
 from .pipeline import (
     AsrOutput,
     AsrParams,
@@ -19,19 +30,28 @@ from .pipeline import (
 )
 
 __all__ = [
+    "AUDIO_EXTENSIONS",
     "AsrOutput",
     "AsrParams",
     "DiarParams",
+    "IGNORED_TEMP_SUFFIXES",
     "LlmOutput",
     "LlmParams",
+    "MediaKind",
     "OverlapRegionResult",
     "PipelineInput",
     "PipelineOutput",
     "PipelineParams",
     "PipelineStep",
+    "SUPPORTED_MEDIA_EXTENSIONS",
     "SegmentPipelineResult",
     "SegmentPriority",
     "SegmentStatus",
+    "VIDEO_EXTENSIONS",
     "VadParams",
     "WordTiming",
+    "build_ffmpeg_16k_cmd",
+    "build_ffmpeg_extract_audio_cmd",
+    "classify_media_kind",
+    "is_supported_media",
 ]

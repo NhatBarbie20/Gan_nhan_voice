@@ -17,7 +17,7 @@ Trong SQLAlchemy, các cột `JSONB` và `ARRAY` dùng biến thể `with_varian
 
 | Bảng | Cột chính | Ràng buộc / Ghi chú |
 |---|---|---|
-| `audio_files` | `id`, `project_id` (FK), `name`, `uri_original`, `uri_16k` (JSONB array), `uri_peaks`, `duration_s`, `sample_rate`, `channels`, `codec`, `snr_db`, `source`, `recorded_at`, `consent_ok`, `synthetic`, `status`, `assignee_id` (FK nullable), `due_at`, `submitted_at`, `created_at` | `uri_16k` là mảng (stereo = 2 URI). `synthetic=true` cho audio TTS. |
+| `audio_files` | `id`, `project_id` (FK), `name`, `uri_original`, `uri_16k` (JSONB array), `uri_peaks`, `duration_s`, `sample_rate`, `channels`, `codec`, `snr_db`, `source` (`upload`/`dropzone`/`minio_sync`/`minio_webhook`), `source_key`, `content_hash`, `media_kind` (`audio`/`video`), `original_ext`, `recorded_at`, `consent_ok`, `synthetic`, `status`, `assignee_id` (FK nullable), `due_at`, `submitted_at`, `created_at` | `uri_16k` là mảng (stereo = 2 URI). INDEX(`project_id`, `content_hash`) & (`project_id`, `source_key`) chống trùng ingest. `synthetic=true` cho audio TTS. |
 | `speakers` *(v1.1)* | `id`, `project_id` (FK), `code`, `role`, `gender`, `age_group`, `dialect`, `created_at` | UNIQUE(`project_id`, `code`). Danh tính toàn cục; thông tin nhân khẩu chỉ khi có đồng ý. |
 | `file_speakers` | `id`, `audio_id` (FK), `local_label`, `speaker_id` (FK `speakers.id` nullable), `role` | UNIQUE(`audio_id`, `local_label`). Gán `role` một lần áp cho cả file. |
 | `jobs` | `id`, `audio_id` (FK), `step` (`normalize`/`vad`/`diarization`/`asr`/`llm`/`classify`), `state` (`queued`/`running`/`succeeded`/`failed`/`skipped`), `error`, `started_at`, `finished_at` | INDEX(`audio_id`, `step`). |

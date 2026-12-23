@@ -1,0 +1,84 @@
+name: voicelabel-stage0
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-voicelabel}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-voicelabel}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minioadmin}
+      # Enables CORS for browser GET/HEAD/PUT + HTTP 206 Partial Content byte-range streaming
+      MINIO_API_CORS_ALLOW_ORIGIN: ${CORS_ORIGINS:-http://localhost:5173}
+      # Optional webhook notifier for bucket `incoming/` -> FastAPI POST /api/v1/webhooks/minio
+      # Set ENABLE_MINIO_WEBHOOK=on in .env to enable (minio-init accepts both "on" and "true")
+      MINIO_NOTIFY_WEBHOOK_ENABLE_VOICELABEL: ${ENABLE_MINIO_WEBHOOK:-off}
+      MINIO_NOTIFY_WEBHOOK_ENDPOINT_VOICELABEL: ${MINIO_WEBHOOK_ENDPOINT:-http://host.docker.internal:8000/api/v1/webhooks/minio}
+      MINIO_NOTIFY_WEBHOOK_AUTH_TOKEN_VOICELABEL: ${MINIO_WEBHOOK_TOKEN:-change-me-webhook-token}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_INTERNAL_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
+      MINIO_BUCKET_INCOMING: ${MINIO_BUCKET_INCOMING:-incoming}
+      MINIO_BUCKET_AUDIO: ${MINIO_BUCKET_AUDIO:-audio}
+      MINIO_BUCKET_EXPORTS: ${MINIO_BUCKET_EXPORTS:-exports}
+      MINIO_API_CORS_ALLOW_ORIGIN: ${CORS_ORIGINS:-http://localhost:5173}
+      ENABLE_MINIO_WEBHOOK: ${ENABLE_MINIO_WEBHOOK:-false}
+    volumes:
+      - ./minio/init-minio.sh:/init-minio.sh:ro
+    entrypoint: ["/bin/sh", "/init-minio.sh"]
+    restart: "no"
+
+volumes:
+  pg_data:
+  redis_data:
+  minio_data:

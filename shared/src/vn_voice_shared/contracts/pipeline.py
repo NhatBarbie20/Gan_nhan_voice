@@ -20,6 +20,11 @@ class VadParams(BaseModel):
     pad_ms: int = 150
     merge_short_s: float = 1.0
     merge_gap_ms: int = 300
+    threshold: float = 0.5
+    neg_threshold: float = 0.35
+    min_speech_ms: int = 250
+    channel_mode: Literal["auto", "mono", "split"] = "auto"
+    stereo_corr_threshold: float = 0.85
 
 
 class DiarParams(BaseModel):

@@ -1,0 +1,924 @@
+"""Real workspace services: live project statistics, media streaming, labeling, and admin views."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from vn_voice_shared.text_norm import (
+    compute_wer,
+    normalize_vietnamese_text,
+    resolve_correct_verdict_text,
+)
+
+from voice_api.core.config import Settings
+from voice_api.db.base import utc_now
+from voice_api.db.models import (
+    AsrJudgement,
+    AudioFile,
+    AuditLog,
+    FileSpeaker,
+    Job,
+    Project,
+    Segment,
+    Transcript,
+    User,
+)
+from voice_api.services.ingest import (
+    AudioNotFoundError,
+    ProjectNotFoundError,
+    SegmentDetailResponse,
+)
+from voice_api.services.pipeline_runner import (
+    PIPELINE_STEPS,
+    _resolve_local_path,
+    _resolve_local_wav_16k,
+    compute_wav_peaks,
+)
+from voice_api.services.storage import MinioStorageService
+
+
+class SegmentNotFoundError(LookupError):
+    """Raised when the target segment does not exist."""
+
+
+class SpeakerNotFoundError(LookupError):
+    """Raised when the target speaker does not exist."""
+
+
+class VersionConflictError(RuntimeError):
+    """Raised on optimistic locking mismatch (`segments.version`)."""
+
+
+class SubmitBlockedError(RuntimeError):
+    """Raised when trying to submit an audio file with unjudged segments."""
+
+
+class FileStatsSummary(BaseModel):
+    total: int = 0
+    audio_count: int = 0
+    video_count: int = 0
+    total_duration_s: float = 0.0
+    total_duration_hours: float = 0.0
+    by_status: dict[str, int] = Field(default_factory=dict)
+
+
+class SegmentStatsSummary(BaseModel):
+    total: int = 0
+    total_speech_s: float = 0.0
+    avg_duration_s: float = 0.0
+    with_asr_text: int = 0
+    empty_asr_text: int = 0
+    with_human_edit: int = 0
+    labeled_count: int = 0
+    by_priority: dict[str, int] = Field(default_factory=dict)
+    by_status: dict[str, int] = Field(default_factory=dict)
+
+
+class AsrErrorBreakdownItem(BaseModel):
+    error_type: str
+    count: int
+    pct: float
+
+
+class AsrEvalSummary(BaseModel):
+    judged_count: int = 0
+    correct_count: int = 0
+    incorrect_count: int = 0
+    accuracy_pct: float | None = None
+    avg_wer: float | None = None
+    error_breakdown: list[AsrErrorBreakdownItem] = Field(default_factory=list)
+
+
+class PipelineStepStat(BaseModel):
+    step: str
+    succeeded: int = 0
+    running: int = 0
+    queued: int = 0
+    failed: int = 0
+    not_ready: int = 0
+    skipped: int = 0
+    avg_duration_ms: int | None = None
+
+
+class RecentAudioSummary(BaseModel):
+    id: str
+    name: str
+    media_kind: str
+    source: str
+    status: str
+    duration_s: float | None = None
+    segment_count: int = 0
+    created_at: datetime | None = None
+
+
+class ProjectStatsResponse(BaseModel):
+    project_id: str
+    project_name: str
+    files: FileStatsSummary
+    segments: SegmentStatsSummary
+    asr_eval: AsrEvalSummary
+    speakers_count: int = 0
+    pipeline: list[PipelineStepStat] = Field(default_factory=list)
+    recent_files: list[RecentAudioSummary] = Field(default_factory=list)
+
+
+class AudioMediaResponse(BaseModel):
+    audio_url: str
+    peaks_url: str
+    expires_in_s: int = 900
+    duration_s: float | None = None
+    sample_rate: int | None = None
+    channels: int = 1
+
+
+class SegmentPatchRequest(BaseModel):
+    tags: list[str] | None = None
+    note: str | None = None
+    status: Literal["pending", "todo", "editing", "discarded"] | None = None
+    start_ms: int | None = Field(default=None, ge=0)
+    end_ms: int | None = Field(default=None, ge=0)
+    work_ms: int = Field(default=0, ge=0)
+    version: int | None = None
+
+
+class TranscriptSaveRequest(BaseModel):
+    text: str
+    text_spoken: str | None = None
+    version: int
+    work_ms: int = Field(default=0, ge=0)
+
+
+class VerdictRequest(BaseModel):
+    verdict: Literal["correct", "incorrect"]
+    error_types: list[str] = Field(default_factory=list)
+    text: str | None = None
+    text_spoken: str | None = None
+    version: int
+    work_ms: int = Field(default=0, ge=0)
+
+
+class SpeakerRolePatchRequest(BaseModel):
+    role: str | None = None
+
+
+class ProjectUpdateRequest(BaseModel):
+    name: str | None = None
+    purposes: list[str] | None = None
+    label_schema: dict[str, Any] | None = None
+    cut_params: dict[str, Any] | None = None
+    review_sampling: dict[str, Any] | None = None
+    model_config_data: dict[str, Any] | None = Field(default=None, alias="model_config")
+    guideline_url: str | None = None
+
+    model_config = {"populate_by_name": True}
+
+
+class ModelRuntimeStatus(BaseModel):
+    key: str
+    kind: str
+    name: str
+    status: Literal["ready", "not_ready", "missing"]
+    detail: str
+
+
+class AuditLogEntry(BaseModel):
+    id: str
+    project_id: str | None = None
+    user_id: str | None = None
+    entity: str
+    entity_id: str
+    action: str
+    before: dict[str, Any] | None = None
+    after: dict[str, Any] | None = None
+    at: datetime | None = None
+
+
+class UserSummary(BaseModel):
+    id: str
+    email: str
+    full_name: str
+    is_super_admin: bool
+    active: bool
+    created_at: datetime | None = None
+
+
+class SubmitAudioResponse(BaseModel):
+    id: str
+    status: str
+    accepted_segments: int
+    discarded_segments: int
+
+
+def _parse_s3_uri(uri: str) -> tuple[str, str] | None:
+    if not uri.startswith("s3://"):
+        return None
+    rest = uri.removeprefix("s3://")
+    if "/" not in rest:
+        return None
+    bucket, key = rest.split("/", 1)
+    return bucket, key
+
+
+class WorkspaceService:
+    def __init__(self, db: Session, storage: MinioStorageService, settings: Settings) -> None:
+        self.db = db
+        self.storage = storage
+        self.settings = settings
+
+    def _require_project(self, project_id: str) -> Project:
+        project = self.db.get(Project, project_id)
+        if project is None:
+            raise ProjectNotFoundError(f"Project not found: {project_id}")
+        return project
+
+    def _segment_to_detail(self, seg: Segment) -> SegmentDetailResponse:
+        speaker = self.db.get(FileSpeaker, seg.file_speaker_id) if seg.file_speaker_id else None
+        trs = (
+            self.db.execute(
+                select(Transcript)
+                .where(Transcript.segment_id == seg.id)
+                .order_by(Transcript.created_at.desc())
+            )
+            .scalars()
+            .all()
+        )
+        asr_tr = next((t for t in trs if t.source == "asr"), None)
+        llm_tr = next((t for t in trs if t.source == "llm"), None)
+        cur_tr = next((t for t in trs if t.id == seg.current_transcript_id), None) or asr_tr
+        judgement = (
+            self.db.execute(
+                select(AsrJudgement)
+                .where(AsrJudgement.segment_id == seg.id)
+                .order_by(AsrJudgement.created_at.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+        )
+        return SegmentDetailResponse(
+            id=seg.id,
+            audio_id=seg.audio_id,
+            channel=seg.channel,
+            speaker_local=speaker.local_label if speaker else None,
+            role=speaker.role if speaker else None,
+            vad_start_ms=seg.vad_start_ms,
+            vad_end_ms=seg.vad_end_ms,
+            start_ms=seg.start_ms,
+            end_ms=seg.end_ms,
+            status=seg.status,
+            priority=seg.priority,
+            asr_text=asr_tr.text if asr_tr else None,
+            llm_text=llm_tr.text if llm_tr else None,
+            current_text=cur_tr.text if cur_tr else None,
+            text_spoken=cur_tr.text_spoken if cur_tr else None,
+            tags=list(seg.tags or []),
+            note=seg.note or "",
+            verdict=judgement.verdict if judgement else None,
+            error_types=list(judgement.error_types or []) if judgement else [],
+            work_ms=int(seg.work_ms or 0),
+            model_version=asr_tr.model_version if asr_tr else None,
+            version=seg.version,
+        )
+
+    def get_project_stats(self, project_id: str) -> ProjectStatsResponse:
+        project = self._require_project(project_id)
+        audios = (
+            self.db.execute(
+                select(AudioFile)
+                .where(AudioFile.project_id == project_id)
+                .order_by(AudioFile.created_at.desc())
+            )
+            .scalars()
+            .all()
+        )
+        audio_ids = [a.id for a in audios]
+        total_duration_s = round(sum(float(a.duration_s or 0.0) for a in audios), 3)
+        file_status_counts = Counter(a.status for a in audios)
+        audio_count = sum(1 for a in audios if a.media_kind != "video")
+        video_count = sum(1 for a in audios if a.media_kind == "video")
+
+        jobs: list[Job] = []
+        segs: list[Segment] = []
+        speakers_count = 0
+        if audio_ids:
+            jobs = (
+                self.db.execute(select(Job).where(Job.audio_id.in_(audio_ids))).scalars().all()
+            )
+            segs = (
+                self.db.execute(
+                    select(Segment).where(
+                        Segment.audio_id.in_(audio_ids), Segment.superseded.is_(False)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            speakers_count = len(
+                self.db.execute(
+                    select(FileSpeaker.id).where(FileSpeaker.audio_id.in_(audio_ids))
+                )
+                .scalars()
+                .all()
+            )
+
+        seg_ids = [s.id for s in segs]
+        seg_count_by_audio = Counter(s.audio_id for s in segs)
+        total_speech_s = round(
+            sum(max(0, s.end_ms - s.start_ms) for s in segs) / 1000.0, 3
+        )
+        avg_duration_s = round(total_speech_s / len(segs), 3) if segs else 0.0
+        priority_counts = Counter(s.priority for s in segs)
+        seg_status_counts = Counter(s.status for s in segs)
+
+        asr_texts: dict[str, str] = {}
+        human_edit_seg_ids: set[str] = set()
+        latest_judgements: dict[str, AsrJudgement] = {}
+
+        if seg_ids:
+            trs = (
+                self.db.execute(
+                    select(Transcript)
+                    .where(Transcript.segment_id.in_(seg_ids))
+                    .order_by(Transcript.created_at.desc())
+                )
+                .scalars()
+                .all()
+            )
+            for tr in trs:
+                if tr.source == "asr" and tr.segment_id not in asr_texts:
+                    asr_texts[tr.segment_id] = tr.text
+                if tr.source == "human":
+                    human_edit_seg_ids.add(tr.segment_id)
+
+            judgements = (
+                self.db.execute(
+                    select(AsrJudgement)
+                    .where(AsrJudgement.segment_id.in_(seg_ids))
+                    .order_by(AsrJudgement.created_at.desc())
+                )
+                .scalars()
+                .all()
+            )
+            for j in judgements:
+                latest_judgements.setdefault(j.segment_id, j)
+
+        with_asr_text = sum(1 for sid in seg_ids if asr_texts.get(sid, "").strip())
+        empty_asr_text = len(seg_ids) - with_asr_text
+        labeled_count = sum(
+            1
+            for s in segs
+            if s.id in latest_judgements or s.status in {"accepted", "approved", "discarded"}
+        )
+
+        judged_list = list(latest_judgements.values())
+        judged_count = len(judged_list)
+        correct_count = sum(1 for j in judged_list if j.verdict == "correct")
+        incorrect_count = sum(1 for j in judged_list if j.verdict == "incorrect")
+        accuracy_pct = (
+            round((correct_count / judged_count) * 100.0, 1) if judged_count > 0 else None
+        )
+        wer_values = [j.wer_vs_final for j in judged_list if j.wer_vs_final is not None]
+        avg_wer = (
+            round(sum(wer_values) / len(wer_values), 4) if wer_values else None
+        )
+        error_counter: Counter[str] = Counter()
+        for j in judged_list:
+            if j.verdict == "incorrect":
+                for et in j.error_types or []:
+                    error_counter[et] += 1
+        total_err_tags = sum(error_counter.values())
+        error_breakdown = [
+            AsrErrorBreakdownItem(
+                error_type=et,
+                count=cnt,
+                pct=round((cnt / total_err_tags) * 100.0, 1) if total_err_tags > 0 else 0.0,
+            )
+            for et, cnt in error_counter.most_common()
+        ]
+
+        # Pipeline stats per step
+        pipeline_stats: list[PipelineStepStat] = []
+        jobs_by_step: dict[str, list[Job]] = {step: [] for step in PIPELINE_STEPS}
+        for job in jobs:
+            jobs_by_step.setdefault(job.step, []).append(job)
+
+        for step in PIPELINE_STEPS:
+            step_jobs = jobs_by_step.get(step, [])
+            st_counts = Counter(j.state for j in step_jobs)
+            durations = [
+                max(0, int((j.finished_at - j.started_at).total_seconds() * 1000))
+                for j in step_jobs
+                if j.started_at and j.finished_at and j.state == "succeeded"
+            ]
+            avg_ms = int(sum(durations) / len(durations)) if durations else None
+            pipeline_stats.append(
+                PipelineStepStat(
+                    step=step,
+                    succeeded=st_counts["succeeded"],
+                    running=st_counts["running"],
+                    queued=st_counts["queued"],
+                    failed=st_counts["failed"],
+                    not_ready=st_counts["not_ready"],
+                    skipped=st_counts["skipped"],
+                    avg_duration_ms=avg_ms,
+                )
+            )
+
+        recent_files = [
+            RecentAudioSummary(
+                id=a.id,
+                name=a.name,
+                media_kind=a.media_kind,
+                source=a.source,
+                status=a.status,
+                duration_s=a.duration_s,
+                segment_count=seg_count_by_audio[a.id],
+                created_at=a.created_at,
+            )
+            for a in audios[:8]
+        ]
+
+        return ProjectStatsResponse(
+            project_id=project.id,
+            project_name=project.name,
+            files=FileStatsSummary(
+                total=len(audios),
+                audio_count=audio_count,
+                video_count=video_count,
+                total_duration_s=total_duration_s,
+                total_duration_hours=round(total_duration_s / 3600.0, 3),
+                by_status=dict(file_status_counts),
+            ),
+            segments=SegmentStatsSummary(
+                total=len(segs),
+                total_speech_s=total_speech_s,
+                avg_duration_s=avg_duration_s,
+                with_asr_text=with_asr_text,
+                empty_asr_text=empty_asr_text,
+                with_human_edit=len(human_edit_seg_ids),
+                labeled_count=labeled_count,
+                by_priority={
+                    "red": priority_counts["red"],
+                    "yellow": priority_counts["yellow"],
+                    "green": priority_counts["green"],
+                },
+                by_status=dict(seg_status_counts),
+            ),
+            asr_eval=AsrEvalSummary(
+                judged_count=judged_count,
+                correct_count=correct_count,
+                incorrect_count=incorrect_count,
+                accuracy_pct=accuracy_pct,
+                avg_wer=avg_wer,
+                error_breakdown=error_breakdown,
+            ),
+            speakers_count=speakers_count,
+            pipeline=pipeline_stats,
+            recent_files=recent_files,
+        )
+
+    def resolve_audio_media_paths(
+        self, audio_id: str
+    ) -> tuple[AudioFile, Path | None, Path | None]:
+        audio = self.db.get(AudioFile, audio_id)
+        if audio is None:
+            raise AudioNotFoundError(f"Audio not found: {audio_id}")
+
+        wav_candidates = _resolve_local_wav_16k(
+            audio.id, audio.project_id, list(audio.uri_16k or []), self.settings
+        )
+        wav_path: Path | None = wav_candidates[0] if wav_candidates else None
+        if wav_path is None:
+            orig_path = _resolve_local_path(audio.uri_original, self.settings)
+            if orig_path is not None and orig_path.exists():
+                wav_path = orig_path
+
+        out_dir = (
+            Path(self.settings.local_storage_root).resolve()
+            / "audio"
+            / audio.project_id
+            / audio.id
+        )
+        peaks_path = out_dir / "peaks.json"
+        if not peaks_path.exists() and audio.uri_peaks:
+            candidate = _resolve_local_path(audio.uri_peaks, self.settings)
+            if candidate is not None and candidate.exists():
+                peaks_path = candidate
+
+        if not peaks_path.exists() and wav_path is not None and wav_path.suffix.lower() == ".wav":
+            try:
+                peaks = compute_wav_peaks(wav_path)
+                out_dir.mkdir(parents=True, exist_ok=True)
+                peaks_path = out_dir / "peaks.json"
+                peaks_path.write_text(
+                    json.dumps({"peaks": peaks, "duration_s": audio.duration_s or 0.0}),
+                    encoding="utf-8",
+                )
+            except Exception:
+                peaks_path = Path("__missing__")
+
+        return audio, wav_path, peaks_path if peaks_path.exists() else None
+
+    def get_audio_media_info(self, audio_id: str) -> AudioMediaResponse:
+        audio = self.db.get(AudioFile, audio_id)
+        if audio is None:
+            raise AudioNotFoundError(f"Audio not found: {audio_id}")
+
+        ttl = self.settings.presigned_url_ttl_seconds
+        first_16k = audio.uri_16k[0] if audio.uri_16k else ""
+        s3_audio = _parse_s3_uri(first_16k)
+        s3_peaks = _parse_s3_uri(audio.uri_peaks or "")
+
+        if s3_audio and self.storage.is_reachable():
+            audio_url = self.storage.generate_presigned_get(s3_audio[0], s3_audio[1], ttl)
+            peaks_url = (
+                self.storage.generate_presigned_get(s3_peaks[0], s3_peaks[1], ttl)
+                if s3_peaks
+                else f"{self.settings.api_prefix}/audio/{audio_id}/peaks"
+            )
+            return AudioMediaResponse(
+                audio_url=audio_url,
+                peaks_url=peaks_url,
+                expires_in_s=ttl,
+                duration_s=audio.duration_s,
+                sample_rate=audio.sample_rate,
+                channels=audio.channels or 1,
+            )
+
+        return AudioMediaResponse(
+            audio_url=f"{self.settings.api_prefix}/audio/{audio_id}/stream",
+            peaks_url=f"{self.settings.api_prefix}/audio/{audio_id}/peaks",
+            expires_in_s=ttl,
+            duration_s=audio.duration_s,
+            sample_rate=audio.sample_rate,
+            channels=audio.channels or 1,
+        )
+
+    def update_segment(
+        self, segment_id: str, payload: SegmentPatchRequest
+    ) -> SegmentDetailResponse:
+        seg = self.db.get(Segment, segment_id)
+        if seg is None:
+            raise SegmentNotFoundError(f"Segment not found: {segment_id}")
+        if payload.version is not None and payload.version != seg.version:
+            raise VersionConflictError(
+                f"Xung đột phiên bản đoạn {segment_id}: client v{payload.version} "
+                f"!= server v{seg.version}. Hãy tải lại."
+            )
+
+        audio = self.db.get(AudioFile, seg.audio_id)
+        before = {"status": seg.status, "tags": list(seg.tags or []), "note": seg.note}
+        if payload.tags is not None:
+            seg.tags = payload.tags
+        if payload.note is not None:
+            seg.note = payload.note
+        if payload.status is not None:
+            seg.status = payload.status
+        if payload.start_ms is not None:
+            seg.start_ms = payload.start_ms
+        if payload.end_ms is not None:
+            seg.end_ms = max(seg.start_ms, payload.end_ms)
+        if payload.work_ms:
+            seg.work_ms = int(seg.work_ms or 0) + payload.work_ms
+        seg.version = int(seg.version or 1) + 1
+
+        self.db.add(
+            AuditLog(
+                project_id=audio.project_id if audio else None,
+                entity="segment",
+                entity_id=seg.id,
+                action="update",
+                before=before,
+                after={"status": seg.status, "tags": list(seg.tags or []), "note": seg.note},
+            )
+        )
+        self.db.commit()
+        return self._segment_to_detail(seg)
+
+    def save_transcript(
+        self, segment_id: str, payload: TranscriptSaveRequest
+    ) -> SegmentDetailResponse:
+        seg = self.db.get(Segment, segment_id)
+        if seg is None:
+            raise SegmentNotFoundError(f"Segment not found: {segment_id}")
+        if payload.version != seg.version:
+            raise VersionConflictError(
+                f"Xung đột phiên bản đoạn {segment_id}: client v{payload.version} "
+                f"!= server v{seg.version}. Hãy tải lại."
+            )
+
+        audio = self.db.get(AudioFile, seg.audio_id)
+        tr = Transcript(
+            segment_id=seg.id,
+            source="human",
+            text=payload.text,
+            text_spoken=payload.text_spoken or normalize_vietnamese_text(payload.text),
+            words=[],
+            aligned_by="manual",
+        )
+        self.db.add(tr)
+        self.db.flush()
+        seg.current_transcript_id = tr.id
+        seg.status = "editing"
+        seg.work_ms = int(seg.work_ms or 0) + payload.work_ms
+        seg.version = int(seg.version or 1) + 1
+
+        self.db.add(
+            AuditLog(
+                project_id=audio.project_id if audio else None,
+                entity="segment",
+                entity_id=seg.id,
+                action="save_transcript",
+                after={"transcript_id": tr.id, "length": len(payload.text)},
+            )
+        )
+        self.db.commit()
+        return self._segment_to_detail(seg)
+
+    def record_verdict(self, segment_id: str, payload: VerdictRequest) -> SegmentDetailResponse:
+        seg = self.db.get(Segment, segment_id)
+        if seg is None:
+            raise SegmentNotFoundError(f"Segment not found: {segment_id}")
+        if payload.version != seg.version:
+            raise VersionConflictError(
+                f"Xung đột phiên bản đoạn {segment_id}: client v{payload.version} "
+                f"!= server v{seg.version}. Hãy tải lại."
+            )
+
+        trs = (
+            self.db.execute(
+                select(Transcript)
+                .where(Transcript.segment_id == seg.id)
+                .order_by(Transcript.created_at.desc())
+            )
+            .scalars()
+            .all()
+        )
+        asr_tr = next((t for t in trs if t.source == "asr"), None)
+        llm_tr = next((t for t in trs if t.source == "llm"), None)
+        asr_text = asr_tr.text if asr_tr else ""
+        llm_text = llm_tr.text if llm_tr else None
+
+        if payload.verdict == "correct":
+            final_text = resolve_correct_verdict_text(asr_text, llm_text)
+            error_types: list[str] = []
+            wer = 0.0
+        else:
+            final_text = (payload.text if payload.text is not None else asr_text).strip()
+            error_types = list(dict.fromkeys(payload.error_types))
+            wer = round(compute_wer(asr_text, final_text), 4)
+
+        tr = Transcript(
+            segment_id=seg.id,
+            source="human",
+            text=final_text,
+            text_spoken=payload.text_spoken or normalize_vietnamese_text(final_text),
+            words=[],
+            aligned_by="manual",
+        )
+        self.db.add(tr)
+        self.db.flush()
+
+        self.db.add(
+            AsrJudgement(
+                segment_id=seg.id,
+                verdict=payload.verdict,
+                error_types=error_types,
+                wer_vs_final=wer,
+            )
+        )
+        seg.current_transcript_id = tr.id
+        seg.status = "editing"
+        seg.work_ms = int(seg.work_ms or 0) + payload.work_ms
+        seg.version = int(seg.version or 1) + 1
+
+        audio = self.db.get(AudioFile, seg.audio_id)
+        self.db.add(
+            AuditLog(
+                project_id=audio.project_id if audio else None,
+                entity="segment",
+                entity_id=seg.id,
+                action=f"verdict:{payload.verdict}",
+                after={"error_types": error_types, "wer_vs_final": wer},
+            )
+        )
+        self.db.commit()
+        return self._segment_to_detail(seg)
+
+    def submit_audio(self, audio_id: str) -> SubmitAudioResponse:
+        audio = self.db.get(AudioFile, audio_id)
+        if audio is None:
+            raise AudioNotFoundError(f"Audio not found: {audio_id}")
+
+        segs = (
+            self.db.execute(
+                select(Segment).where(Segment.audio_id == audio_id, Segment.superseded.is_(False))
+            )
+            .scalars()
+            .all()
+        )
+        seg_ids = [s.id for s in segs]
+        judged_ids: set[str] = set()
+        if seg_ids:
+            judged_ids = set(
+                self.db.execute(
+                    select(AsrJudgement.segment_id).where(AsrJudgement.segment_id.in_(seg_ids))
+                )
+                .scalars()
+                .all()
+            )
+
+        unjudged = [s for s in segs if s.id not in judged_ids and s.status != "discarded"]
+        if unjudged:
+            raise SubmitBlockedError(
+                f"Còn {len(unjudged)} đoạn chưa chấm Đúng/Sai hoặc Loại bỏ. "
+                "Vui lòng hoàn thành trước khi nộp file."
+            )
+
+        accepted = 0
+        discarded = 0
+        for s in segs:
+            if s.status == "discarded":
+                discarded += 1
+            else:
+                s.status = "accepted"
+                accepted += 1
+
+        audio.status = "done"
+        audio.submitted_at = utc_now()
+        self.db.add(
+            AuditLog(
+                project_id=audio.project_id,
+                entity="audio_file",
+                entity_id=audio.id,
+                action="submit",
+                after={"accepted_segments": accepted, "discarded_segments": discarded},
+            )
+        )
+        self.db.commit()
+        return SubmitAudioResponse(
+            id=audio.id,
+            status=audio.status,
+            accepted_segments=accepted,
+            discarded_segments=discarded,
+        )
+
+    def update_speaker_role(
+        self, audio_id: str, label: str, role: str | None
+    ) -> dict[str, Any]:
+        sp = self.db.execute(
+            select(FileSpeaker).where(
+                FileSpeaker.audio_id == audio_id, FileSpeaker.local_label == label
+            )
+        ).scalar_one_or_none()
+        if sp is None:
+            raise SpeakerNotFoundError(f"Speaker {label!r} not found in audio {audio_id}")
+        sp.role = role
+        self.db.commit()
+        return {
+            "id": sp.id,
+            "audio_id": sp.audio_id,
+            "local_label": sp.local_label,
+            "role": sp.role,
+            "speaker_id": sp.speaker_id,
+        }
+
+    def update_project(self, project_id: str, payload: ProjectUpdateRequest) -> dict[str, Any]:
+        project = self._require_project(project_id)
+        if payload.name is not None:
+            project.name = payload.name
+        if payload.purposes is not None:
+            project.purposes = payload.purposes
+        if payload.label_schema is not None:
+            project.label_schema = payload.label_schema
+        if payload.cut_params is not None:
+            project.cut_params = payload.cut_params
+        if payload.review_sampling is not None:
+            project.review_sampling = payload.review_sampling
+        if payload.model_config_data is not None:
+            project.model_config = payload.model_config_data
+        if payload.guideline_url is not None:
+            project.guideline_url = payload.guideline_url
+
+        self.db.add(
+            AuditLog(
+                project_id=project.id,
+                entity="project",
+                entity_id=project.id,
+                action="update",
+                after={"name": project.name, "cut_params": project.cut_params},
+            )
+        )
+        self.db.commit()
+        return {
+            "id": project.id,
+            "name": project.name,
+            "purposes": project.purposes,
+            "label_schema": project.label_schema,
+            "cut_params": project.cut_params,
+            "review_sampling": project.review_sampling,
+            "model_config": project.model_config,
+            "guideline_url": project.guideline_url,
+        }
+
+    def list_runtime_models(self) -> list[ModelRuntimeStatus]:
+        has_ffmpeg = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
+        vad_path = Path(self.settings.silero_vad_model_path)
+        vad_exists = vad_path.exists()
+        vad_detail = (
+            f"ONNX CPU · {vad_path.stat().st_size / (1024 * 1024):.2f} MB ({vad_path.name})"
+            if vad_exists
+            else f"Thiếu file model tại {self.settings.silero_vad_model_path}"
+        )
+        asr_ready = bool(self.settings.voice_api_key)
+        asr_detail = (
+            f"API đã cấu hình ({self.settings.voice_api_base_url})"
+            if asr_ready
+            else "Chưa cấu hình VOICE_API_KEY trong .env"
+        )
+        return [
+            ModelRuntimeStatus(
+                key="normalize",
+                kind="normalize",
+                name="ffmpeg / ffprobe",
+                status="ready" if has_ffmpeg else "missing",
+                detail="Sẵn sàng chuẩn hóa audio & tách tiếng video (-vn)"
+                if has_ffmpeg
+                else "Không tìm thấy ffmpeg/ffprobe trong PATH",
+            ),
+            ModelRuntimeStatus(
+                key="vad",
+                kind="vad",
+                name="silero-vad",
+                status="ready" if vad_exists else "not_ready",
+                detail=vad_detail,
+            ),
+            ModelRuntimeStatus(
+                key="asr",
+                kind="asr",
+                name="Thinklabs STT v1",
+                status="ready" if asr_ready else "not_ready",
+                detail=asr_detail,
+            ),
+            ModelRuntimeStatus(
+                key="diar",
+                kind="diarization",
+                name="pyannote community-1 (offline)",
+                status="not_ready",
+                detail="Chưa tích hợp model offline",
+            ),
+            ModelRuntimeStatus(
+                key="llm",
+                kind="llm",
+                name="LLM hậu xử lý",
+                status="not_ready",
+                detail="Chưa tích hợp endpoint LLM",
+            ),
+        ]
+
+    def list_project_audit_logs(self, project_id: str, limit: int = 100) -> list[AuditLogEntry]:
+        self._require_project(project_id)
+        rows = (
+            self.db.execute(
+                select(AuditLog)
+                .where(AuditLog.project_id == project_id)
+                .order_by(AuditLog.at.desc())
+                .limit(limit)
+            )
+            .scalars()
+            .all()
+        )
+        return [
+            AuditLogEntry(
+                id=r.id,
+                project_id=r.project_id,
+                user_id=r.user_id,
+                entity=r.entity,
+                entity_id=r.entity_id,
+                action=r.action,
+                before=r.before,
+                after=r.after,
+                at=r.at,
+            )
+            for r in rows
+        ]
+
+    def list_users(self) -> list[UserSummary]:
+        rows = self.db.execute(select(User).order_by(User.created_at.desc())).scalars().all()
+        return [
+            UserSummary(
+                id=u.id,
+                email=u.email,
+                full_name=u.full_name,
+                is_super_admin=u.is_super_admin,
+                active=u.active,
+                created_at=u.created_at,
+            )
+            for u in rows
+        ]

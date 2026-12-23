@@ -25,9 +25,11 @@
   --priority-green: #16a34a;
   --priority-green-bg: #dcfce7;
 
-  /* Diff tokens (Review screen) */
+  /* Diff tokens (Editor live comparison & Review screen) */
   --diff-del-text: #991b1b;
   --diff-del-bg: #fee2e2;
+  --diff-sub-text: #92400e;
+  --diff-sub-bg: #fef3c7;
   --diff-add-text: #166534;
   --diff-add-bg: #dcfce7;
 

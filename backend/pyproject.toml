@@ -12,11 +12,15 @@ dependencies = [
     "pydantic-settings>=2.6",
     "celery>=5.4",
     "redis>=5.2",
+    "boto3>=1.35",
+    "python-multipart>=0.0.18",
     "vn-voice-shared",
+    "voice-pipeline",
 ]
 
 [tool.uv.sources]
 vn-voice-shared = { workspace = true }
+voice-pipeline = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]
