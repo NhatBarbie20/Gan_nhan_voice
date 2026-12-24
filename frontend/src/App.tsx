@@ -1,8 +1,8 @@
-import { Spin } from "antd";
-import { lazy, Suspense } from "react";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { Button, Result, Spin } from "antd";
+import { lazy, Suspense, type ReactNode } from "react";
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
-import { RolePreviewProvider } from "./context/RolePreviewContext";
+import { RolePreviewProvider, useAuth, type AppRole } from "./context/RolePreviewContext";
 import { AppLayout } from "./layouts/AppLayout";
 
 const LoginPage = lazy(() => import("./pages/LoginPage"));
@@ -25,6 +25,44 @@ function PageFallback() {
   );
 }
 
+function RequireAuth({ children }: { children: ReactNode }) {
+  const { user, loading } = useAuth();
+  const location = useLocation();
+
+  if (loading) {
+    return (
+      <div style={{ display: "grid", placeItems: "center", minHeight: "100vh" }}>
+        <Spin size="large" tip="Đang xác thực phiên đăng nhập..." />
+      </div>
+    );
+  }
+  if (!user) {
+    return <Navigate to="/login" state={{ from: location }} replace />;
+  }
+  return <>{children}</>;
+}
+
+function RequireRole({ allowed, children }: { allowed: AppRole[]; children: ReactNode }) {
+  const { role } = useAuth();
+  const navigate = useNavigate();
+
+  if (!allowed.includes(role)) {
+    return (
+      <Result
+        status="403"
+        title="403 — Không có quyền truy cập"
+        subTitle="Vai trò hiện tại của bạn trong project này không được phép mở chức năng này."
+        extra={
+          <Button type="primary" onClick={() => navigate("/")}>
+            Quay về Dashboard
+          </Button>
+        }
+      />
+    );
+  }
+  return <>{children}</>;
+}
+
 export function App() {
   return (
     <RolePreviewProvider>
@@ -35,24 +73,68 @@ export function App() {
             <Route
               path="/*"
               element={
-                <AppLayout>
-                  <Suspense fallback={<PageFallback />}>
-                    <Routes>
-                      <Route path="/" element={<DashboardPage />} />
-                      <Route path="/queue" element={<QueuePage />} />
-                      <Route path="/editor" element={<EditorPage />} />
-                      <Route path="/editor/:audioId" element={<EditorPage />} />
-                      <Route path="/review" element={<ReviewPage />} />
-                      <Route path="/projects" element={<ProjectsPage />} />
-                      <Route path="/files" element={<FilesAndAssignPage />} />
-                      <Route path="/exports" element={<ExportPage />} />
-                      <Route path="/tts" element={<TtsPlaceholderPage />} />
-                      <Route path="/admin" element={<AdminConsolePage />} />
-                      <Route path="/guide" element={<GuidePage />} />
-                      <Route path="*" element={<Navigate to="/" replace />} />
-                    </Routes>
-                  </Suspense>
-                </AppLayout>
+                <RequireAuth>
+                  <AppLayout>
+                    <Suspense fallback={<PageFallback />}>
+                      <Routes>
+                        <Route path="/" element={<DashboardPage />} />
+                        <Route path="/queue" element={<QueuePage />} />
+                        <Route path="/editor" element={<EditorPage />} />
+                        <Route path="/editor/:audioId" element={<EditorPage />} />
+                        <Route
+                          path="/review"
+                          element={
+                            <RequireRole allowed={["super_admin", "admin", "reviewer"]}>
+                              <ReviewPage />
+                            </RequireRole>
+                          }
+                        />
+                        <Route
+                          path="/projects"
+                          element={
+                            <RequireRole allowed={["super_admin", "admin"]}>
+                              <ProjectsPage />
+                            </RequireRole>
+                          }
+                        />
+                        <Route
+                          path="/files"
+                          element={
+                            <RequireRole allowed={["super_admin", "admin"]}>
+                              <FilesAndAssignPage />
+                            </RequireRole>
+                          }
+                        />
+                        <Route
+                          path="/exports"
+                          element={
+                            <RequireRole allowed={["super_admin", "admin"]}>
+                              <ExportPage />
+                            </RequireRole>
+                          }
+                        />
+                        <Route
+                          path="/tts"
+                          element={
+                            <RequireRole allowed={["super_admin", "admin", "reviewer"]}>
+                              <TtsPlaceholderPage />
+                            </RequireRole>
+                          }
+                        />
+                        <Route
+                          path="/admin"
+                          element={
+                            <RequireRole allowed={["super_admin", "admin"]}>
+                              <AdminConsolePage />
+                            </RequireRole>
+                          }
+                        />
+                        <Route path="/guide" element={<GuidePage />} />
+                        <Route path="*" element={<Navigate to="/" replace />} />
+                      </Routes>
+                    </Suspense>
+                  </AppLayout>
+                </RequireAuth>
               }
             />
           </Routes>

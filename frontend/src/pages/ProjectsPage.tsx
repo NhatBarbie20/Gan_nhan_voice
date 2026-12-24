@@ -1,4 +1,4 @@
-import { SaveOutlined } from "@ant-design/icons";
+import { DeleteOutlined, PlusOutlined, SaveOutlined, UserAddOutlined } from "@ant-design/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
@@ -10,11 +10,14 @@ import {
   Form,
   Input,
   InputNumber,
+  Modal,
+  Popconfirm,
   Row,
   Select,
   Slider,
   Space,
   Switch,
+  Table,
   Tag,
   Typography,
 } from "antd";
@@ -23,14 +26,15 @@ import { useEffect, useState } from "react";
 import { apiFetch } from "../api/client";
 import type { components } from "../api/schema";
 import { SEGMENT_TAG_OPTIONS, SPEAKER_ROLE_OPTIONS } from "../constants/labeling";
-import { useRolePreview } from "../context/RolePreviewContext";
+import { ROLE_LABELS, useAuth } from "../context/RolePreviewContext";
 
 type Project = components["schemas"]["Project"];
-
-const PROJECT_ID = "proj_01";
+type ProjectMember = components["schemas"]["ProjectMemberResponse"];
+type UserSummary = components["schemas"]["UserSummary"];
 
 export default function ProjectsPage() {
-  const { notify } = useRolePreview();
+  const { activeProjectId, setActiveProjectId, role, refreshMe, notify } = useAuth();
+  const isSuperAdmin = role === "super_admin";
   const queryClient = useQueryClient();
 
   const [purposes, setPurposes] = useState<string[]>(["stt", "diar"]);
@@ -48,13 +52,33 @@ export default function ProjectsPage() {
   const [rejectThreshold, setRejectThreshold] = useState(20);
   const [diarEnabled, setDiarEnabled] = useState(false);
 
+  const [createProjOpen, setCreateProjOpen] = useState(false);
+  const [projForm] = Form.useForm<{ name: string; id?: string; description?: string; purposes: string[] }>();
+
+  const [selectedUserId, setSelectedUserId] = useState<string | undefined>(undefined);
+  const [selectedRole, setSelectedRole] = useState<"annotator" | "reviewer" | "admin">("annotator");
+
   const projectsQuery = useQuery<Project[]>({
     queryKey: ["projects"],
     queryFn: () => apiFetch<Project[]>("/projects"),
     retry: 1,
   });
 
-  const project = projectsQuery.data?.find((p) => p.id === PROJECT_ID) ?? projectsQuery.data?.[0];
+  const membersQuery = useQuery<ProjectMember[]>({
+    queryKey: ["project-members", activeProjectId],
+    queryFn: () => apiFetch<ProjectMember[]>(`/projects/${activeProjectId}/members`),
+    enabled: Boolean(activeProjectId),
+    retry: 1,
+  });
+
+  const usersQuery = useQuery<UserSummary[]>({
+    queryKey: ["users"],
+    queryFn: () => apiFetch<UserSummary[]>("/users"),
+    retry: 1,
+  });
+
+  const project =
+    projectsQuery.data?.find((p) => p.id === activeProjectId) ?? projectsQuery.data?.[0];
 
   useEffect(() => {
     if (!project) return;
@@ -83,7 +107,7 @@ export default function ProjectsPage() {
 
   const saveMutation = useMutation({
     mutationFn: () =>
-      apiFetch<Project>(`/projects/${project?.id ?? PROJECT_ID}`, {
+      apiFetch<Project>(`/projects/${project?.id ?? activeProjectId}`, {
         method: "PATCH",
         body: JSON.stringify({
           purposes,
@@ -116,6 +140,54 @@ export default function ProjectsPage() {
     onError: (err: Error) => notify("error", `Không thể lưu cài đặt: ${err.message}`),
   });
 
+  const createProjectMutation = useMutation({
+    mutationFn: (values: { name: string; id?: string; description?: string; purposes: string[] }) =>
+      apiFetch<Project>("/projects", {
+        method: "POST",
+        body: JSON.stringify({
+          id: values.id?.trim() || undefined,
+          name: values.name.trim(),
+          description: values.description?.trim() ?? "",
+          purposes: values.purposes?.length ? values.purposes : ["stt", "diar"],
+        }),
+      }),
+    onSuccess: async (created) => {
+      await queryClient.invalidateQueries({ queryKey: ["projects"] });
+      await refreshMe();
+      setActiveProjectId(created.id);
+      notify("success", `Đã tạo project "${created.name}" (${created.id}).`);
+      setCreateProjOpen(false);
+      projForm.resetFields();
+    },
+    onError: (err: Error) => notify("error", `Không thể tạo project: ${err.message}`),
+  });
+
+  const addMemberMutation = useMutation({
+    mutationFn: (payload: { user_id: string; role: "admin" | "reviewer" | "annotator" }) =>
+      apiFetch<ProjectMember>(`/projects/${activeProjectId}/members`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+    onSuccess: (m) => {
+      queryClient.invalidateQueries({ queryKey: ["project-members", activeProjectId] });
+      notify("success", `Đã gán vai trò ${ROLE_LABELS[m.role as keyof typeof ROLE_LABELS] ?? m.role} cho ${m.email}.`);
+      setSelectedUserId(undefined);
+    },
+    onError: (err: Error) => notify("error", `Không thể cập nhật thành viên: ${err.message}`),
+  });
+
+  const removeMemberMutation = useMutation({
+    mutationFn: (userId: string) =>
+      apiFetch<void>(`/projects/${activeProjectId}/members/${userId}`, {
+        method: "DELETE",
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["project-members", activeProjectId] });
+      notify("success", "Đã gỡ thành viên khỏi project.");
+    },
+    onError: (err: Error) => notify("error", `Không thể gỡ thành viên: ${err.message}`),
+  });
+
   const roleList =
     ((project?.label_schema as { roles?: string[] } | undefined)?.roles) ??
     SPEAKER_ROLE_OPTIONS.map((r) => r.label);
@@ -128,26 +200,139 @@ export default function ProjectsPage() {
       <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
         <div>
           <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>
-            Cài đặt project · {project?.name ?? PROJECT_ID}
+            Project &amp; Thành viên · {project?.name ?? activeProjectId}
           </h1>
           <Typography.Text type="secondary">
-            Thay đổi ngưỡng cắt đoạn lưu trực tiếp vào DB và áp dụng cho file mới hoặc khi chạy lại bước VAD
+            Quản lý thành viên phân quyền theo project và ngưỡng cắt đoạn Silero VAD
           </Typography.Text>
         </div>
-        <Button
-          type="primary"
-          icon={<SaveOutlined />}
-          loading={saveMutation.isPending}
-          disabled={!project}
-          onClick={() => saveMutation.mutate()}
-        >
-          Lưu thay đổi
-        </Button>
+        <Space>
+          <Button icon={<PlusOutlined />} onClick={() => setCreateProjOpen(true)}>
+            Tạo project
+          </Button>
+          <Button
+            type="primary"
+            icon={<SaveOutlined />}
+            loading={saveMutation.isPending}
+            disabled={!project}
+            onClick={() => saveMutation.mutate()}
+          >
+            Lưu thay đổi
+          </Button>
+        </Space>
       </div>
 
       {projectsQuery.isError && (
         <Alert type="error" showIcon message={(projectsQuery.error as Error).message} />
       )}
+
+      {/* Members Card */}
+      <Card
+        size="small"
+        title={`Thành viên project ${activeProjectId} (${membersQuery.data?.length ?? 0})`}
+        style={{ borderColor: "var(--color-border)" }}
+      >
+        <Space direction="vertical" size={12} style={{ width: "100%" }}>
+          <Space wrap>
+            <Select
+              placeholder="Chọn tài khoản để thêm / đổi vai trò"
+              style={{ minWidth: 280 }}
+              value={selectedUserId}
+              onChange={setSelectedUserId}
+              showSearch
+              optionFilterProp="label"
+              options={(usersQuery.data ?? [])
+                .filter((u) => u.active)
+                .map((u) => ({
+                  value: u.id,
+                  label: `${u.full_name || u.email} (${u.email})`,
+                }))}
+            />
+            <Select
+              value={selectedRole}
+              onChange={setSelectedRole}
+              style={{ width: 160 }}
+              options={[
+                { value: "annotator", label: "Annotator" },
+                { value: "reviewer", label: "Reviewer" },
+                ...(isSuperAdmin ? [{ value: "admin", label: "Admin project" }] : []),
+              ]}
+            />
+            <Button
+              type="primary"
+              icon={<UserAddOutlined />}
+              disabled={!selectedUserId}
+              loading={addMemberMutation.isPending}
+              onClick={() => {
+                if (!selectedUserId) return;
+                addMemberMutation.mutate({ user_id: selectedUserId, role: selectedRole });
+              }}
+            >
+              Thêm / Cập nhật
+            </Button>
+          </Space>
+
+          <Table
+            size="small"
+            loading={membersQuery.isLoading}
+            rowKey="user_id"
+            pagination={false}
+            dataSource={membersQuery.data ?? []}
+            locale={{ emptyText: "Chưa có thành viên nào trong project này (Super admin luôn có toàn quyền)." }}
+            columns={[
+              {
+                title: "Thành viên",
+                key: "member",
+                render: (_, row) => (
+                  <div>
+                    <div style={{ fontWeight: 500 }}>{row.full_name || row.email}</div>
+                    <div className="mono" style={{ fontSize: 11, color: "var(--color-text-muted)" }}>
+                      {row.email}
+                    </div>
+                  </div>
+                ),
+              },
+              {
+                title: "Vai trò trong project",
+                dataIndex: "role",
+                key: "role",
+                render: (r: string) => (
+                  <Tag color={r === "admin" ? "cyan" : r === "reviewer" ? "gold" : "default"}>
+                    {ROLE_LABELS[r as keyof typeof ROLE_LABELS] ?? r}
+                  </Tag>
+                ),
+              },
+              {
+                title: "File đang phụ trách",
+                dataIndex: "assigned_files_count",
+                key: "assigned_files_count",
+                align: "right",
+              },
+              {
+                title: "Thao tác",
+                key: "actions",
+                align: "right",
+                render: (_, row) => {
+                  const canRemove = isSuperAdmin || row.role !== "admin";
+                  if (!canRemove) return null;
+                  return (
+                    <Popconfirm
+                      title={`Gỡ ${row.email} khỏi project?`}
+                      okText="Gỡ"
+                      cancelText="Hủy"
+                      onConfirm={() => removeMemberMutation.mutate(row.user_id)}
+                    >
+                      <Button size="small" danger icon={<DeleteOutlined />}>
+                        Gỡ
+                      </Button>
+                    </Popconfirm>
+                  );
+                },
+              },
+            ]}
+          />
+        </Space>
+      </Card>
 
       <Row gutter={[12, 12]}>
         <Col xs={24} lg={12}>
@@ -297,6 +482,49 @@ export default function ProjectsPage() {
           </Card>
         </Col>
       </Row>
+
+      <Modal
+        title="Tạo project mới"
+        open={createProjOpen}
+        onCancel={() => {
+          setCreateProjOpen(false);
+          projForm.resetFields();
+        }}
+        onOk={() => projForm.submit()}
+        okText="Tạo project"
+        cancelText="Hủy"
+        confirmLoading={createProjectMutation.isPending}
+      >
+        <Form
+          form={projForm}
+          layout="vertical"
+          initialValues={{ purposes: ["stt", "diar"] }}
+          onFinish={(values) => createProjectMutation.mutate(values)}
+        >
+          <Form.Item
+            label="Tên project"
+            name="name"
+            rules={[{ required: true, message: "Nhập tên project" }]}
+          >
+            <Input placeholder="Ví dụ: Khám ngoại trú Q1/2027" />
+          </Form.Item>
+          <Form.Item label="Mã project (tùy chọn)" name="id">
+            <Input placeholder="Để trống để tự sinh mã" />
+          </Form.Item>
+          <Form.Item label="Mô tả" name="description">
+            <Input.TextArea rows={2} />
+          </Form.Item>
+          <Form.Item label="Mục đích" name="purposes">
+            <Checkbox.Group
+              options={[
+                { label: "STT", value: "stt" },
+                { label: "Diarization", value: "diar" },
+                { label: "TTS (v1.1)", value: "tts" },
+              ]}
+            />
+          </Form.Item>
+        </Form>
+      </Modal>
     </Space>
   );
 }

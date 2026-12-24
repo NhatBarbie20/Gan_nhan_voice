@@ -21,8 +21,17 @@ from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from voice_api.api.deps import (
+    ADMIN_ROLES,
+    ALL_PROJECT_ROLES,
+    get_assigned_segment_ids,
+    get_current_user,
+    get_user_project_roles,
+    require_audio_access,
+    require_project_roles,
+)
 from voice_api.core.config import Settings, get_settings
-from voice_api.db.models import Project
+from voice_api.db.models import Project, User
 from voice_api.db.session import get_db
 from voice_api.services.ingest import (
     AudioFileDetailResponse,
@@ -54,9 +63,26 @@ def get_ingest_service(
     return IngestService(db=db, storage=storage, settings=settings)
 
 
-@router.get("/projects", summary="Danh sách project hiện có")
-def list_projects(db: Annotated[Session, Depends(get_db)]) -> list[dict[str, Any]]:
-    rows = db.execute(select(Project)).scalars().all()
+@router.get("/projects", summary="Danh sách project hiện có theo quyền")
+def list_projects(
+    current_user: User = Depends(get_current_user),  # noqa: B008
+    db: Annotated[Session, Depends(get_db)] = ...,  # type: ignore[assignment]
+) -> list[dict[str, Any]]:
+    if current_user.is_super_admin:
+        rows = db.execute(select(Project).order_by(Project.created_at.asc())).scalars().all()
+    else:
+        roles_map = get_user_project_roles(db, current_user)
+        if not roles_map:
+            return []
+        rows = (
+            db.execute(
+                select(Project)
+                .where(Project.id.in_(list(roles_map.keys())))
+                .order_by(Project.created_at.asc())
+            )
+            .scalars()
+            .all()
+        )
     return [
         {
             "id": p.id,
@@ -79,10 +105,14 @@ def list_projects(db: Annotated[Session, Depends(get_db)]) -> list[dict[str, Any
 )
 def list_project_audio(
     project_id: str,
+    current_user: User = Depends(get_current_user),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
     service: IngestService = Depends(get_ingest_service),  # noqa: B008
 ) -> list[AudioFileDetailResponse]:
+    role = require_project_roles(db, current_user, project_id, ALL_PROJECT_ROLES)
+    assignee_filter = None if role in ADMIN_ROLES else current_user.id
     try:
-        return service.list_project_audio(project_id)
+        return service.list_project_audio(project_id, assignee_id=assignee_filter)
     except ProjectNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
@@ -94,10 +124,14 @@ def list_project_audio(
 )
 def list_audio_segments(
     audio_id: str,
+    current_user: User = Depends(get_current_user),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
     service: IngestService = Depends(get_ingest_service),  # noqa: B008
 ) -> list[SegmentDetailResponse]:
+    audio, role = require_audio_access(db, current_user, audio_id)
+    allowed_seg_ids = get_assigned_segment_ids(db, current_user, audio, role)
     try:
-        return service.list_audio_segments(audio_id)
+        return service.list_audio_segments(audio_id, allowed_segment_ids=allowed_seg_ids)
     except AudioNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
@@ -108,8 +142,11 @@ def list_audio_segments(
 )
 def list_audio_speakers(
     audio_id: str,
+    current_user: User = Depends(get_current_user),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
     service: IngestService = Depends(get_ingest_service),  # noqa: B008
 ) -> list[dict[str, Any]]:
+    require_audio_access(db, current_user, audio_id)
     try:
         return service.list_audio_speakers(audio_id)
     except AudioNotFoundError as exc:
@@ -126,10 +163,13 @@ async def upload_project_audio(
     project_id: str,
     file: Annotated[UploadFile, File()],
     consent_ok: Annotated[bool, Form()] = True,
+    current_user: User = Depends(get_current_user),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
     service: IngestService = Depends(get_ingest_service),  # noqa: B008
     settings: Settings = Depends(get_settings),  # noqa: B008
     storage: MinioStorageService = Depends(get_storage_service),  # noqa: B008
 ) -> AudioFileDetailResponse:
+    require_project_roles(db, current_user, project_id, ADMIN_ROLES)
     content = await file.read()
     try:
         # Run blocking disk/hash/DB/fast-fail MinIO work off the asyncio event loop.
@@ -139,6 +179,7 @@ async def upload_project_audio(
             file.filename or "",
             content,
             consent_ok,
+            current_user.id,
         )
     except ProjectNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -158,10 +199,13 @@ async def upload_project_audio(
 )
 def delete_audio(
     audio_id: str,
+    current_user: User = Depends(get_current_user),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
     service: IngestService = Depends(get_ingest_service),  # noqa: B008
 ) -> DeleteAudioResponse:
+    require_audio_access(db, current_user, audio_id, require_admin=True)
     try:
-        return service.delete_audio(audio_id)
+        return service.delete_audio(audio_id, actor_id=current_user.id)
     except AudioNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
@@ -174,10 +218,13 @@ def delete_audio(
 def batch_delete_audio(
     project_id: str,
     body: BatchDeleteAudioRequest,
+    current_user: User = Depends(get_current_user),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
     service: IngestService = Depends(get_ingest_service),  # noqa: B008
 ) -> BatchDeleteAudioResponse:
+    require_project_roles(db, current_user, project_id, ADMIN_ROLES)
     try:
-        return service.delete_audio_batch(project_id, body.audio_ids)
+        return service.delete_audio_batch(project_id, body.audio_ids, actor_id=current_user.id)
     except ProjectNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
@@ -190,12 +237,17 @@ def batch_delete_audio(
 def rerun_pipeline(
     audio_id: str,
     step: Annotated[str, Query()],
+    current_user: User = Depends(get_current_user),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
     service: IngestService = Depends(get_ingest_service),  # noqa: B008
     settings: Settings = Depends(get_settings),  # noqa: B008
     storage: MinioStorageService = Depends(get_storage_service),  # noqa: B008
 ) -> AudioFileDetailResponse:
+    require_audio_access(db, current_user, audio_id, require_admin=True)
     try:
-        detail = service.rerun_pipeline_step(audio_id=audio_id, step=step)
+        detail = service.rerun_pipeline_step(
+            audio_id=audio_id, step=step, actor_id=current_user.id
+        )
     except AudioNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except VadRerunBlockedError as exc:
@@ -215,10 +267,13 @@ def rerun_pipeline(
 def sync_dropzone(
     project_id: str,
     body: IngestSyncRequest | None = None,
+    current_user: User = Depends(get_current_user),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
     service: IngestService = Depends(get_ingest_service),  # noqa: B008
     settings: Settings = Depends(get_settings),  # noqa: B008
     storage: MinioStorageService = Depends(get_storage_service),  # noqa: B008
 ) -> IngestSyncResponse:
+    require_project_roles(db, current_user, project_id, ADMIN_ROLES)
     req = body or IngestSyncRequest()
     try:
         res = service.sync_dropzone(
@@ -226,6 +281,7 @@ def sync_dropzone(
             subdir=req.subdir,
             dry_run=req.dry_run,
             consent_ok=req.consent_ok,
+            actor_id=current_user.id,
         )
     except DropzoneDisabledError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -248,10 +304,13 @@ def sync_dropzone(
 def sync_minio(
     project_id: str,
     body: MinioSyncRequest | None = None,
+    current_user: User = Depends(get_current_user),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
     service: IngestService = Depends(get_ingest_service),  # noqa: B008
     settings: Settings = Depends(get_settings),  # noqa: B008
     storage: MinioStorageService = Depends(get_storage_service),  # noqa: B008
 ) -> IngestSyncResponse:
+    require_project_roles(db, current_user, project_id, ADMIN_ROLES)
     req = body or MinioSyncRequest()
     try:
         res = service.sync_minio_incoming(
@@ -259,6 +318,7 @@ def sync_minio(
             prefix=req.prefix,
             dry_run=req.dry_run,
             consent_ok=req.consent_ok,
+            actor_id=current_user.id,
         )
     except ProjectNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

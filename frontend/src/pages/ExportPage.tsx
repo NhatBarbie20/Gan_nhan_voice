@@ -14,12 +14,10 @@ import {
 
 import { apiFetch } from "../api/client";
 import type { components } from "../api/schema";
-import { useRolePreview } from "../context/RolePreviewContext";
+import { useAuth } from "../context/RolePreviewContext";
 
 type ProjectStatsResponse = components["schemas"]["ProjectStatsResponse"];
 type ExportJobResponse = components["schemas"]["ExportJobResponse"];
-
-const PROJECT_ID = "proj_01";
 
 function formatDuration(seconds: number): string {
   if (!seconds || seconds <= 0) return "0s";
@@ -32,7 +30,7 @@ function formatDuration(seconds: number): string {
 }
 
 export default function ExportPage() {
-  const { notify } = useRolePreview();
+  const { activeProjectId: PROJECT_ID, notify } = useAuth();
   const queryClient = useQueryClient();
 
   const statsQuery = useQuery<ProjectStatsResponse>({

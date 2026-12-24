@@ -296,6 +296,64 @@ h4 {
   background: var(--color-primary-tint);
 }
 
+/* Unified framed teal highlight controls inside the top Header bar */
+.header-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 4px 0 10px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--color-primary);
+  background: var(--color-primary-tint);
+  color: var(--color-primary-hover);
+  font-weight: 600;
+  transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.header-pill:hover {
+  background: #cffafe;
+  border-color: var(--color-primary-hover);
+}
+
+.header-pill:focus-within {
+  box-shadow: 0 0 0 2px rgba(8, 145, 178, 0.22);
+}
+
+.header-pill-select .ant-select-selection-item {
+  color: var(--color-primary-hover) !important;
+  font-weight: 600;
+}
+
+.header-pill-select .ant-select-arrow {
+  color: var(--color-primary) !important;
+}
+
+.header-pill-btn.ant-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--color-primary);
+  background: var(--color-primary-tint);
+  color: var(--color-primary-hover);
+  font-weight: 600;
+  box-shadow: none;
+  transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.header-pill-btn.ant-btn:hover,
+.header-pill-btn.ant-btn:focus-visible {
+  background: #cffafe !important;
+  border-color: var(--color-primary-hover) !important;
+  color: var(--color-primary-hover) !important;
+}
+
+.header-pill-btn.ant-btn:focus-visible {
+  box-shadow: 0 0 0 2px rgba(8, 145, 178, 0.22);
+}
+
 /* Respect reduced motion preference */
 @media (prefers-reduced-motion: reduce) {
   *,

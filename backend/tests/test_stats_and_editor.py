@@ -15,8 +15,9 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 from voice_api.core.config import Settings, get_settings
+from voice_api.core.security import create_access_token, hash_password
 from voice_api.db import session as db_session
-from voice_api.db.models import AsrJudgement, Base, Project, Transcript
+from voice_api.db.models import AsrJudgement, Base, Project, Transcript, User
 from voice_api.db.session import get_db
 from voice_api.main import create_app
 from voice_api.services import pipeline_runner
@@ -80,6 +81,17 @@ def _setup_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     with testing_session() as db:
         db.add(Project(id="proj_01", name="Stats Test Project", purposes=["stt"]))
+        db.add(
+            User(
+                id="usr_sa",
+                email="sa@test.local",
+                full_name="Test SA",
+                password_hash=hash_password("Pass123!"),
+                is_super_admin=True,
+                active=True,
+                must_change_password=False,
+            )
+        )
         db.commit()
 
     monkeypatch.setattr(db_session, "SessionLocal", testing_session)
@@ -118,7 +130,8 @@ def _setup_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     app.dependency_overrides[get_db] = _override_db
     app.dependency_overrides[get_settings] = lambda: test_settings
     app.dependency_overrides[get_storage_service] = lambda: _FakeStorage()
-    return TestClient(app), testing_session
+    token = create_access_token("usr_sa", True, test_settings)
+    return TestClient(app, headers={"Authorization": f"Bearer {token}"}), testing_session
 
 
 def test_project_stats_empty_and_after_real_upload(
@@ -165,8 +178,8 @@ def test_audio_media_stream_and_peaks(
 
     media = client.get(f"/api/v1/audio/{audio_id}/media")
     assert media.status_code == 200
-    assert media.json()["audio_url"] == f"/api/v1/audio/{audio_id}/stream"
-    assert media.json()["peaks_url"] == f"/api/v1/audio/{audio_id}/peaks"
+    assert media.json()["audio_url"].startswith(f"/api/v1/audio/{audio_id}/stream?token=")
+    assert media.json()["peaks_url"].startswith(f"/api/v1/audio/{audio_id}/peaks?token=")
 
     stream = client.get(f"/api/v1/audio/{audio_id}/stream")
     assert stream.status_code == 200

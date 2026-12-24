@@ -99,9 +99,20 @@ npm run typecheck
 npm run build
 ```
 
+### Tài khoản mặc định (Dev) & Quản trị User (CLI)
+Khi database chưa có tài khoản nào, Backend tự động tạo 1 tài khoản Super admin từ biến môi trường trong `.env` (không ép đổi mật khẩu lần đầu):
+- Email mặc định: `admin@voicelabel.local` (`INITIAL_SUPERADMIN_EMAIL`)
+- Mật khẩu mặc định: `Admin@123456` (`INITIAL_SUPERADMIN_PASSWORD`)
+
+Quản lý user bằng CLI:
+```pwsh
+uv run python -m voice_api.cli.manage_users create --email ann@company.local --password "UserPass123" --name "Annotator" --project proj_01 --role annotator
+uv run python -m voice_api.cli.manage_users reset-password --email admin@voicelabel.local --password "NewPassword123" --activate
+```
+
 ### Đường dẫn local chính
 - API Health: `http://localhost:8000/health` · OpenAPI Docs: `http://localhost:8000/docs`
-- Web App: `http://localhost:5173` · Editor mẫu: `http://localhost:5173/editor/aud_0042`
+- Web App: `http://localhost:5173` · Đăng nhập: `http://localhost:5173/login`
 - **Trung tâm hướng dẫn**: `http://localhost:5173/guide` (hoặc nhấn **`Shift+?`** ở mọi màn hình)
 
 ---

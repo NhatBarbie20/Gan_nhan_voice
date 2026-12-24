@@ -24,10 +24,9 @@ import { useNavigate } from "react-router-dom";
 import { apiFetch } from "../api/client";
 import type { components } from "../api/schema";
 import { ERROR_TYPE_LABELS } from "../constants/labeling";
+import { useAuth } from "../context/RolePreviewContext";
 
 type ProjectStatsResponse = components["schemas"]["ProjectStatsResponse"];
-
-const PROJECT_ID = "proj_01";
 
 const STEP_META: Record<string, { name: string; hint: string }> = {
   normalize: { name: "Chuẩn hóa", hint: "ffmpeg / ffprobe" },
@@ -64,6 +63,8 @@ function formatMs(ms?: number | null): string {
 
 export default function DashboardPage() {
   const navigate = useNavigate();
+  const { activeProjectId: PROJECT_ID, role } = useAuth();
+  const isAdmin = role === "super_admin" || role === "admin";
 
   const statsQuery = useQuery<ProjectStatsResponse>({
     queryKey: ["project-stats", PROJECT_ID],
@@ -153,10 +154,14 @@ export default function DashboardPage() {
           <Space wrap size={8}>
             <Button
               type={totalFiles === 0 ? "primary" : "default"}
-              icon={<FolderOpenOutlined />}
-              onClick={() => navigate("/files")}
+              icon={isAdmin ? <FolderOpenOutlined /> : <AudioOutlined />}
+              onClick={() => navigate(isAdmin ? "/files" : "/queue")}
             >
-              {totalFiles === 0 ? "Upload file đầu tiên" : "Quản lý File & Pipeline"}
+              {isAdmin
+                ? totalFiles === 0
+                  ? "Upload file đầu tiên"
+                  : "Quản lý File & Pipeline"
+                : "Hàng đợi của tôi"}
             </Button>
             {latestReadyFile && (
               <Button

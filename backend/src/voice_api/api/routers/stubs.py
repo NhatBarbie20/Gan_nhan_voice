@@ -10,61 +10,17 @@ def _not_implemented(feature: str) -> None:
     )
 
 
-auth_router = APIRouter(prefix="/auth", tags=["auth"])
-users_router = APIRouter(prefix="/users", tags=["users"])
 models_router = APIRouter(prefix="/models", tags=["models"])
-projects_router = APIRouter(prefix="/projects", tags=["projects"])
 audio_router = APIRouter(prefix="/audio", tags=["audio"])
 segments_router = APIRouter(prefix="/segments", tags=["segments"])
 tasks_router = APIRouter(prefix="/tasks", tags=["tasks"])
 reviews_router = APIRouter(prefix="/reviews", tags=["reviews"])
-exports_router = APIRouter(prefix="/exports", tags=["exports"])
 tts_router = APIRouter(prefix="/tts", tags=["tts"])
-
-
-@auth_router.post("/login")
-def login() -> None:
-    _not_implemented("POST /auth/login")
-
-
-@auth_router.post("/refresh")
-def refresh() -> None:
-    _not_implemented("POST /auth/refresh")
-
-
-@users_router.post("")
-def create_user() -> None:
-    _not_implemented("POST /users")
-
-
-@users_router.patch("/{user_id}")
-def update_user(user_id: str) -> None:
-    _not_implemented(f"PATCH /users/{user_id}")
 
 
 @models_router.patch("")
 def update_models() -> None:
     _not_implemented("PATCH /models")
-
-
-@projects_router.post("")
-def create_project() -> None:
-    _not_implemented("POST /projects")
-
-
-@projects_router.get("/{project_id}/members")
-def list_members(project_id: str) -> None:
-    _not_implemented(f"GET /projects/{project_id}/members")
-
-
-@projects_router.post("/{project_id}/members")
-def add_member(project_id: str) -> None:
-    _not_implemented(f"POST /projects/{project_id}/members")
-
-
-@projects_router.delete("/{project_id}/members/{user_id}")
-def remove_member(project_id: str, user_id: str) -> None:
-    _not_implemented(f"DELETE /projects/{project_id}/members/{user_id}")
 
 
 @audio_router.post("/{audio_id}/transcripts:import")

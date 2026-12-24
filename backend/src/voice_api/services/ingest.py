@@ -10,7 +10,7 @@ from typing import Any, Literal
 from urllib.parse import unquote_plus
 
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 from vn_voice_shared.contracts import classify_media_kind, is_supported_media
 
@@ -29,6 +29,7 @@ from voice_api.db.models import (
     Task,
     Transcript,
     TranscriptDraft,
+    User,
 )
 from voice_api.services.pipeline_runner import PIPELINE_STEPS, ensure_six_jobs
 from voice_api.services.storage import MinioStorageService
@@ -100,6 +101,19 @@ class PipelineJobStatus(BaseModel):
     duration_ms: int | None = None
 
 
+class AudioAssignmentSummary(BaseModel):
+    task_id: str
+    assignee_id: str
+    assignee_name: str
+    assignee_email: str
+    segment_count: int
+    done_segment_count: int = 0
+    remaining_segment_count: int = 0
+    is_full_file: bool
+    state: str
+    due_at: datetime | None = None
+
+
 class AudioFileDetailResponse(BaseModel):
     id: str
     project_id: str
@@ -116,6 +130,12 @@ class AudioFileDetailResponse(BaseModel):
     codec: str | None = None
     snr_db: float | None = None
     consent_ok: bool = True
+    assignee_id: str | None = None
+    assignee_name: str | None = None
+    due_at: datetime | None = None
+    assigned_segment_count: int | None = None
+    remaining_segment_count: int = 0
+    assignments: list[AudioAssignmentSummary] = Field(default_factory=list)
     created_at: datetime | None = None
     segment_count: int = 0
     artifacts: list[AudioArtifact] = Field(default_factory=list)
@@ -245,6 +265,56 @@ def _job_duration_ms(job: Job) -> int | None:
     return None
 
 
+def classify_audio_segments_done(
+    db: Session,
+    audio_ids: list[str],
+) -> tuple[dict[str, list[Segment]], set[str]]:
+    """Load non-superseded segments ordered chronologically and identify worked/done ones."""
+    segs_by_audio: dict[str, list[Segment]] = {aid: [] for aid in audio_ids}
+    if not audio_ids:
+        return segs_by_audio, set()
+
+    all_segs = (
+        db.execute(
+            select(Segment)
+            .where(Segment.audio_id.in_(audio_ids), Segment.superseded.is_(False))
+            .order_by(Segment.audio_id.asc(), Segment.start_ms.asc(), Segment.id.asc())
+        )
+        .scalars()
+        .all()
+    )
+    seg_ids: list[str] = []
+    done_seg_ids: set[str] = set()
+    for seg in all_segs:
+        segs_by_audio.setdefault(seg.audio_id, []).append(seg)
+        seg_ids.append(seg.id)
+        if seg.status in {"accepted", "approved", "discarded"} or seg.last_editor_id is not None:
+            done_seg_ids.add(seg.id)
+
+    if seg_ids:
+        judged = (
+            db.execute(
+                select(AsrJudgement.segment_id).where(AsrJudgement.segment_id.in_(seg_ids))
+            )
+            .scalars()
+            .all()
+        )
+        done_seg_ids.update(judged)
+        human_edited = (
+            db.execute(
+                select(Transcript.segment_id).where(
+                    Transcript.segment_id.in_(seg_ids),
+                    Transcript.source == "human",
+                )
+            )
+            .scalars()
+            .all()
+        )
+        done_seg_ids.update(human_edited)
+
+    return segs_by_audio, done_seg_ids
+
+
 class IngestService:
     def __init__(self, db: Session, storage: MinioStorageService, settings: Settings) -> None:
         self.db = db
@@ -286,6 +356,7 @@ class IngestService:
         original_ext: str,
         consent_ok: bool,
         audio_id: str | None = None,
+        actor_id: str | None = None,
     ) -> AudioFile:
         kwargs: dict[str, Any] = {
             "project_id": project_id,
@@ -308,6 +379,7 @@ class IngestService:
         ensure_six_jobs(self.db, audio.id)
         self.db.add(
             AuditLog(
+                user_id=actor_id,
                 project_id=project_id,
                 entity="audio_file",
                 entity_id=audio.id,
@@ -317,7 +389,11 @@ class IngestService:
         )
         return audio
 
-    def _to_detail_response(self, audio: AudioFile) -> AudioFileDetailResponse:
+    def _to_detail_response(
+        self,
+        audio: AudioFile,
+        for_user_id: str | None = None,
+    ) -> AudioFileDetailResponse:
         job_rows = {
             j.step: j
             for j in self.db.execute(select(Job).where(Job.audio_id == audio.id)).scalars().all()
@@ -333,14 +409,92 @@ class IngestService:
             )
             for step in PIPELINE_STEPS
         ]
-        seg_count = int(
+        segs_by_audio, done_seg_ids = classify_audio_segments_done(self.db, [audio.id])
+        audio_segs = segs_by_audio.get(audio.id, [])
+        seg_count = len(audio_segs)
+        all_seg_ids = [s.id for s in audio_segs]
+        remaining_file_count = sum(1 for sid in all_seg_ids if sid not in done_seg_ids)
+
+        task_rows = (
             self.db.execute(
-                select(func.count(Segment.id)).where(
-                    Segment.audio_id == audio.id, Segment.superseded.is_(False)
-                )
-            ).scalar_one()
-            or 0
+                select(Task)
+                .where(Task.audio_id == audio.id, Task.type == "annotate")
+                .order_by(Task.created_at.asc())
+            )
+            .scalars()
+            .all()
         )
+        user_ids = {t.assignee_id for t in task_rows}
+        if audio.assignee_id:
+            user_ids.add(audio.assignee_id)
+        user_map: dict[str, User] = {}
+        if user_ids:
+            user_map = {
+                u.id: u
+                for u in self.db.execute(select(User).where(User.id.in_(user_ids))).scalars().all()
+            }
+
+        assignments: list[AudioAssignmentSummary] = []
+        for t in task_rows:
+            u = user_map.get(t.assignee_id)
+            seg_ids = list(t.segment_ids or [])
+            is_full = len(seg_ids) == 0
+            effective_ids = all_seg_ids if is_full else seg_ids
+            done_cnt = sum(1 for sid in effective_ids if sid in done_seg_ids)
+            rem_cnt = max(0, len(effective_ids) - done_cnt)
+            assignments.append(
+                AudioAssignmentSummary(
+                    task_id=t.id,
+                    assignee_id=t.assignee_id,
+                    assignee_name=(u.full_name or u.email) if u else t.assignee_id,
+                    assignee_email=u.email if u else "",
+                    segment_count=len(effective_ids),
+                    done_segment_count=done_cnt,
+                    remaining_segment_count=rem_cnt,
+                    is_full_file=is_full,
+                    state=t.state,
+                    due_at=t.due_at,
+                )
+            )
+
+        if not assignments and audio.assignee_id:
+            u = user_map.get(audio.assignee_id)
+            done_cnt = sum(1 for sid in all_seg_ids if sid in done_seg_ids)
+            assignments.append(
+                AudioAssignmentSummary(
+                    task_id=f"legacy:{audio.id}",
+                    assignee_id=audio.assignee_id,
+                    assignee_name=(u.full_name or u.email) if u else audio.assignee_id,
+                    assignee_email=u.email if u else "",
+                    segment_count=seg_count,
+                    done_segment_count=done_cnt,
+                    remaining_segment_count=max(0, seg_count - done_cnt),
+                    is_full_file=True,
+                    state="done" if audio.status == "done" else "todo",
+                    due_at=audio.due_at,
+                )
+            )
+
+        assignee_name: str | None = None
+        if audio.assignee_id and audio.assignee_id in user_map:
+            au = user_map[audio.assignee_id]
+            assignee_name = au.full_name or au.email
+        elif len(assignments) == 1:
+            assignee_name = assignments[0].assignee_name
+
+        assigned_seg_count: int | None = None
+        if for_user_id:
+            my_tasks = [t for t in task_rows if t.assignee_id == for_user_id]
+            if (audio.assignee_id == for_user_id and not my_tasks) or any(
+                not (t.segment_ids or []) for t in my_tasks
+            ):
+                assigned_seg_count = seg_count
+            else:
+                my_seg_ids: set[str] = set()
+                for t in my_tasks:
+                    my_seg_ids.update(t.segment_ids or [])
+                assigned_seg_count = len(my_seg_ids)
+
         return AudioFileDetailResponse(
             id=audio.id,
             project_id=audio.project_id,
@@ -357,30 +511,39 @@ class IngestService:
             codec=audio.codec,
             snr_db=audio.snr_db,
             consent_ok=audio.consent_ok,
+            assignee_id=audio.assignee_id,
+            assignee_name=assignee_name,
+            due_at=audio.due_at,
+            assigned_segment_count=assigned_seg_count,
+            remaining_segment_count=remaining_file_count,
+            assignments=assignments,
             created_at=audio.created_at,
             segment_count=seg_count,
             artifacts=_build_artifacts(audio),
             jobs=jobs,
         )
 
-    def list_audio_segments(self, audio_id: str) -> list[SegmentDetailResponse]:
+    def list_audio_segments(
+        self,
+        audio_id: str,
+        allowed_segment_ids: set[str] | None = None,
+    ) -> list[SegmentDetailResponse]:
         if self.db.get(AudioFile, audio_id) is None:
             raise AudioNotFoundError(f"Audio not found: {audio_id}")
+        if allowed_segment_ids is not None and not allowed_segment_ids:
+            return []
         speakers = {
             sp.id: sp
             for sp in self.db.execute(select(FileSpeaker).where(FileSpeaker.audio_id == audio_id))
             .scalars()
             .all()
         }
-        segs = (
-            self.db.execute(
-                select(Segment)
-                .where(Segment.audio_id == audio_id, Segment.superseded.is_(False))
-                .order_by(Segment.start_ms.asc())
-            )
-            .scalars()
-            .all()
+        stmt = select(Segment).where(
+            Segment.audio_id == audio_id, Segment.superseded.is_(False)
         )
+        if allowed_segment_ids is not None:
+            stmt = stmt.where(Segment.id.in_(allowed_segment_ids))
+        segs = self.db.execute(stmt.order_by(Segment.start_ms.asc())).scalars().all()
         seg_ids = [s.id for s in segs]
         latest_judgement: dict[str, AsrJudgement] = {}
         if seg_ids:
@@ -460,15 +623,37 @@ class IngestService:
             for sp in rows
         ]
 
-    def list_project_audio(self, project_id: str) -> list[AudioFileDetailResponse]:
+    def list_project_audio(
+        self,
+        project_id: str,
+        assignee_id: str | None = None,
+    ) -> list[AudioFileDetailResponse]:
         self._require_project(project_id)
-        stmt = (
-            select(AudioFile)
-            .where(AudioFile.project_id == project_id)
-            .order_by(AudioFile.created_at.desc())
-        )
+        stmt = select(AudioFile).where(AudioFile.project_id == project_id)
+        if assignee_id is not None:
+            task_audio_ids = list(
+                self.db.execute(
+                    select(Task.audio_id).where(
+                        Task.project_id == project_id,
+                        Task.assignee_id == assignee_id,
+                        Task.type == "annotate",
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if task_audio_ids:
+                stmt = stmt.where(
+                    or_(
+                        AudioFile.assignee_id == assignee_id,
+                        AudioFile.id.in_(task_audio_ids),
+                    )
+                )
+            else:
+                stmt = stmt.where(AudioFile.assignee_id == assignee_id)
+        stmt = stmt.order_by(AudioFile.created_at.desc())
         rows = self.db.execute(stmt).scalars().all()
-        return [self._to_detail_response(r) for r in rows]
+        return [self._to_detail_response(r, for_user_id=assignee_id) for r in rows]
 
     def get_audio_detail(self, audio_id: str) -> AudioFileDetailResponse:
         audio = self.db.get(AudioFile, audio_id)
@@ -476,7 +661,7 @@ class IngestService:
             raise AudioNotFoundError(f"Audio not found: {audio_id}")
         return self._to_detail_response(audio)
 
-    def delete_audio(self, audio_id: str) -> DeleteAudioResponse:
+    def delete_audio(self, audio_id: str, actor_id: str | None = None) -> DeleteAudioResponse:
         audio = self.db.get(AudioFile, audio_id)
         if audio is None:
             raise AudioNotFoundError(f"Audio not found: {audio_id}")
@@ -513,6 +698,7 @@ class IngestService:
         self.db.execute(delete(Task).where(Task.audio_id == audio_id))
         self.db.add(
             AuditLog(
+                user_id=actor_id,
                 project_id=project_id,
                 entity="audio_file",
                 entity_id=audio_id,
@@ -539,7 +725,12 @@ class IngestService:
 
         return DeleteAudioResponse(deleted=True, id=audio_id, name=audio_name)
 
-    def delete_audio_batch(self, project_id: str, audio_ids: list[str]) -> BatchDeleteAudioResponse:
+    def delete_audio_batch(
+        self,
+        project_id: str,
+        audio_ids: list[str],
+        actor_id: str | None = None,
+    ) -> BatchDeleteAudioResponse:
         self._require_project(project_id)
         unique_ids = list(dict.fromkeys(audio_ids))
         matched_ids = (
@@ -554,7 +745,7 @@ class IngestService:
         )
         deleted_ids: list[str] = []
         for aid in matched_ids:
-            self.delete_audio(aid)
+            self.delete_audio(aid, actor_id=actor_id)
             deleted_ids.append(aid)
         return BatchDeleteAudioResponse(deleted_count=len(deleted_ids), deleted_ids=deleted_ids)
 
@@ -564,6 +755,7 @@ class IngestService:
         filename: str,
         content_bytes: bytes,
         consent_ok: bool = True,
+        actor_id: str | None = None,
     ) -> AudioFileDetailResponse:
         self._require_project(project_id)
         clean_name = Path(filename or "").name
@@ -615,11 +807,17 @@ class IngestService:
             media_kind=media_kind,
             original_ext=ext,
             consent_ok=consent_ok,
+            actor_id=actor_id,
         )
         self.db.commit()
         return self._to_detail_response(audio)
 
-    def rerun_pipeline_step(self, audio_id: str, step: str) -> AudioFileDetailResponse:
+    def rerun_pipeline_step(
+        self,
+        audio_id: str,
+        step: str,
+        actor_id: str | None = None,
+    ) -> AudioFileDetailResponse:
         if step not in PIPELINE_STEPS:
             raise ValueError(f"Bước pipeline không hợp lệ: {step}")
         audio = self.db.get(AudioFile, audio_id)
@@ -651,6 +849,15 @@ class IngestService:
             job.started_at = None
             job.finished_at = None
         audio.status = "pending"
+        self.db.add(
+            AuditLog(
+                user_id=actor_id,
+                project_id=audio.project_id,
+                entity="audio_file",
+                entity_id=audio.id,
+                action=f"pipeline_rerun:{step}",
+            )
+        )
         self.db.commit()
         return self._to_detail_response(audio)
 
@@ -660,6 +867,7 @@ class IngestService:
         subdir: str = "",
         dry_run: bool = False,
         consent_ok: bool = True,
+        actor_id: str | None = None,
     ) -> IngestSyncResponse:
         if not self.settings.dropzone_enabled:
             raise DropzoneDisabledError("Drop-zone ingest is disabled by DROPZONE_ENABLED=false")
@@ -764,6 +972,7 @@ class IngestService:
                 media_kind=media_kind,
                 original_ext=ext,
                 consent_ok=consent_ok,
+                actor_id=actor_id,
             )
             resp.audio_ids.append(audio.id)
             resp.queued += 1
@@ -789,6 +998,7 @@ class IngestService:
         prefix: str = "",
         dry_run: bool = False,
         consent_ok: bool = True,
+        actor_id: str | None = None,
     ) -> IngestSyncResponse:
         self._require_project(project_id)
         bucket = self.settings.minio_bucket_incoming
@@ -864,6 +1074,7 @@ class IngestService:
                 media_kind=media_kind,
                 original_ext=ext,
                 consent_ok=consent_ok,
+                actor_id=actor_id,
             )
             resp.audio_ids.append(audio.id)
             resp.queued += 1

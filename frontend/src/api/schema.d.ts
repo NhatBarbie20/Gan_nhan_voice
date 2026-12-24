@@ -87,6 +87,164 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Thông tin tài khoản hiện tại và danh sách project được phép */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Current user profile */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["MeResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/change-password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Đổi mật khẩu tài khoản hiện tại (tùy chọn) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ChangePasswordRequest"];
+                };
+            };
+            responses: {
+                /** @description Password changed */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Mật khẩu hiện tại không đúng */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Hàng đợi file audio được giao cho tài khoản hiện tại */
+        get: {
+            parameters: {
+                query?: {
+                    project_id?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Assigned audio files */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AudioFileDetail"][];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lịch sử thao tác của tài khoản hiện tại */
+        get: {
+            parameters: {
+                query?: {
+                    limit?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Audit log entries for current user */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AuditLogEntry"][];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/users": {
         parameters: {
             query?: never;
@@ -361,12 +519,14 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["ProjectMemberResponse"][];
+                    };
                 };
             };
         };
         put?: never;
-        /** Thêm thành viên vào project */
+        /** Thêm hoặc đổi vai trò thành viên trong project */
         post: {
             parameters: {
                 query?: never;
@@ -376,14 +536,20 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ProjectMemberAddRequest"];
+                };
+            };
             responses: {
-                /** @description Added */
+                /** @description Added or updated */
                 201: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["ProjectMemberResponse"];
+                    };
                 };
                 403: components["responses"]["Forbidden"];
             };
@@ -535,6 +701,56 @@ export interface paths {
                     };
                     content?: never;
                 };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/audio:assign-split": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Giao nguyên file (1 người), chia đều đoạn liên tiếp (>=2 người) hoặc hủy giao (0 người) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    project_id: components["parameters"]["ProjectId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["BatchAssignSplitRequest"];
+                };
+            };
+            responses: {
+                /** @description Kết quả phân công & chia đoạn */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["BatchAssignSplitResponse"];
+                    };
+                };
+                /** @description Dữ liệu không hợp lệ hoặc file chưa có đoạn VAD */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                403: components["responses"]["Forbidden"];
             };
         };
         delete?: never;
@@ -1217,6 +1433,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audio/{audio_id}:assign": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Admin giao hoặc hủy giao file audio cho thành viên project */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    audio_id: components["parameters"]["AudioId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["AssignAudioRequest"];
+                };
+            };
+            responses: {
+                /** @description Updated audio file assignment */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AudioFileDetail"];
+                    };
+                };
+                403: components["responses"]["Forbidden"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/segments/{segment_id}": {
         parameters: {
             query?: never;
@@ -1833,11 +2092,101 @@ export interface components {
             email: string;
             password: string;
         };
+        ChangePasswordRequest: {
+            current_password: string;
+            new_password: string;
+        };
+        ProjectMembershipSummary: {
+            id: string;
+            name: string;
+            role: string;
+        };
+        MeResponse: {
+            id: string;
+            email: string;
+            full_name: string;
+            is_super_admin: boolean;
+            active: boolean;
+            project_roles: {
+                [key: string]: string;
+            };
+            projects: components["schemas"]["ProjectMembershipSummary"][];
+        };
         TokenResponse: {
             access_token: string;
             refresh_token: string;
             /** @example bearer */
             token_type: string;
+            expires_in_s: number;
+            user: components["schemas"]["MeResponse"];
+        };
+        ProjectMemberResponse: {
+            user_id: string;
+            email: string;
+            full_name: string;
+            role: string;
+            is_super_admin: boolean;
+            active: boolean;
+            assigned_files_count: number;
+        };
+        ProjectMemberAddRequest: {
+            user_id: string;
+            /** @enum {string} */
+            role: "admin" | "reviewer" | "annotator";
+        };
+        AssignAudioRequest: {
+            assignee_id?: string | null;
+            /** Format: date-time */
+            due_at?: string | null;
+        };
+        AudioAssignmentSummary: {
+            task_id: string;
+            assignee_id: string;
+            assignee_name: string;
+            assignee_email: string;
+            segment_count: number;
+            /** @default 0 */
+            done_segment_count: number;
+            /** @default 0 */
+            remaining_segment_count: number;
+            is_full_file: boolean;
+            state: string;
+            /** Format: date-time */
+            due_at?: string | null;
+        };
+        BatchAssignSplitRequest: {
+            audio_ids: string[];
+            assignee_ids?: string[];
+            /**
+             * @default rebalance
+             * @enum {string}
+             */
+            mode: "rebalance" | "replace";
+            /** Format: date-time */
+            due_at?: string | null;
+        };
+        AssigneeSplitSummary: {
+            assignee_id: string;
+            assignee_name: string;
+            segment_count: number;
+            /** @default 0 */
+            done_segment_count: number;
+            /** @default 0 */
+            remaining_segment_count: number;
+            file_count: number;
+        };
+        BatchAssignSplitResponse: {
+            project_id: string;
+            updated_audio_count: number;
+            total_segments: number;
+            /** @default 0 */
+            remaining_segments: number;
+            /** @default 0 */
+            preserved_done_segments: number;
+            /** @default 0 */
+            moved_segments: number;
+            per_assignee: components["schemas"]["AssigneeSplitSummary"][];
+            files: components["schemas"]["AudioFileDetail"][];
         };
         Project: {
             id: string;
@@ -2045,6 +2394,14 @@ export interface components {
             codec?: string | null;
             snr_db?: number | null;
             consent_ok?: boolean;
+            assignee_id?: string | null;
+            assignee_name?: string | null;
+            /** Format: date-time */
+            due_at?: string | null;
+            assigned_segment_count?: number | null;
+            /** @default 0 */
+            remaining_segment_count: number;
+            assignments?: components["schemas"]["AudioAssignmentSummary"][];
             /** Format: date-time */
             created_at?: string | null;
             /** @default 0 */
@@ -2141,6 +2498,8 @@ export interface components {
             id: string;
             project_id?: string | null;
             user_id?: string | null;
+            user_email?: string | null;
+            user_name?: string | null;
             entity: string;
             entity_id: string;
             action: string;

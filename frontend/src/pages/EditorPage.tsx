@@ -78,8 +78,6 @@ interface SegmentItem {
 
 type SegmentFilter = "all" | "red" | "pending";
 
-const PROJECT_ID = "proj_01";
-
 const PRIORITY_TEXT: Record<string, string> = {
   red: "Đỏ",
   yellow: "Vàng",
@@ -118,7 +116,7 @@ export default function EditorPage() {
   const { audioId: routeAudioId } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { notify, setHelpOpen } = useRolePreview();
+  const { activeProjectId: PROJECT_ID, notify, setHelpOpen } = useRolePreview();
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const [filter, setFilter] = useState<SegmentFilter>("all");

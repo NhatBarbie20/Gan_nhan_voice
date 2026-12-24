@@ -6,7 +6,7 @@ import logging
 from collections.abc import Generator
 from pathlib import Path
 
-from sqlalchemy import create_engine, event, inspect, text
+from sqlalchemy import create_engine, event, inspect, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -86,7 +86,8 @@ def init_db_for_runtime() -> None:
     settings = get_settings()
 
     # Import models so Base.metadata knows every table
-    from voice_api.db.models import Base, Project
+    from voice_api.core.security import hash_password
+    from voice_api.db.models import Base, Project, User
 
     try:
         with engine.connect() as conn:
@@ -147,6 +148,22 @@ def init_db_for_runtime() -> None:
                 )
             )
             db.commit()
+
+        # Auto-seed initial Super Admin if the users table is completely empty.
+        if db.execute(select(User.id).limit(1)).first() is None:
+            admin_email = settings.initial_superadmin_email.strip().lower()
+            if admin_email and settings.initial_superadmin_password:
+                db.add(
+                    User(
+                        email=admin_email,
+                        full_name=settings.initial_superadmin_name.strip() or "Super Admin",
+                        password_hash=hash_password(settings.initial_superadmin_password),
+                        is_super_admin=True,
+                        active=True,
+                        must_change_password=False,
+                    )
+                )
+                db.commit()
 
 
 def get_db() -> Generator[Session, None, None]:

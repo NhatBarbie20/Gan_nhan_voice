@@ -68,6 +68,69 @@ paths:
               schema:
                 $ref: '#/components/schemas/TokenResponse'
 
+  /auth/me:
+    get:
+      tags: [auth]
+      summary: Thông tin tài khoản hiện tại và danh sách project được phép
+      responses:
+        '200':
+          description: Current user profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /auth/change-password:
+    post:
+      tags: [auth]
+      summary: Đổi mật khẩu tài khoản hiện tại (tùy chọn)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordRequest'
+      responses:
+        '200': { description: Password changed }
+        '400': { description: Mật khẩu hiện tại không đúng }
+
+  /me/queue:
+    get:
+      tags: [tasks]
+      summary: Hàng đợi file audio được giao cho tài khoản hiện tại
+      parameters:
+        - name: project_id
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        '200':
+          description: Assigned audio files
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/AudioFileDetail' }
+
+  /me/history:
+    get:
+      tags: [audit]
+      summary: Lịch sử thao tác của tài khoản hiện tại
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, default: 100 }
+      responses:
+        '200':
+          description: Audit log entries for current user
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/AuditLogEntry' }
+
   /users:
     get:
       tags: [users]
@@ -169,14 +232,30 @@ paths:
       parameters:
         - $ref: '#/components/parameters/ProjectId'
       responses:
-        '200': { description: Member list }
+        '200':
+          description: Member list
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ProjectMemberResponse' }
     post:
       tags: [projects]
-      summary: Thêm thành viên vào project
+      summary: Thêm hoặc đổi vai trò thành viên trong project
       parameters:
         - $ref: '#/components/parameters/ProjectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectMemberAddRequest'
       responses:
-        '201': { description: Added }
+        '201':
+          description: Added or updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProjectMemberResponse' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
   /projects/{project_id}/members/{user_id}:
@@ -237,6 +316,27 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/BatchDeleteAudioResponse' }
         '404': { description: Không tìm thấy project }
+
+  /projects/{project_id}/audio:assign-split:
+    post:
+      tags: [audio]
+      summary: Giao nguyên file (1 người), chia đều đoạn liên tiếp (>=2 người) hoặc hủy giao (0 người)
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchAssignSplitRequest'
+      responses:
+        '200':
+          description: Kết quả phân công & chia đoạn
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BatchAssignSplitResponse' }
+        '400': { description: Dữ liệu không hợp lệ hoặc file chưa có đoạn VAD }
+        '403': { $ref: '#/components/responses/Forbidden' }
 
   /projects/{project_id}/ingest/dropzone:sync:
     post:
@@ -488,6 +588,26 @@ paths:
         '200': { description: Submitted & sampled }
         '409': { $ref: '#/components/responses/Conflict' }
 
+  /audio/{audio_id}:assign:
+    post:
+      tags: [audio]
+      summary: Admin giao hoặc hủy giao file audio cho thành viên project
+      parameters:
+        - $ref: '#/components/parameters/AudioId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssignAudioRequest'
+      responses:
+        '200':
+          description: Updated audio file assignment
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AudioFileDetail' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
   /segments/{segment_id}:
     patch:
       tags: [segments]
@@ -732,13 +852,131 @@ components:
         email: { type: string, format: email }
         password: { type: string }
 
+    ChangePasswordRequest:
+      type: object
+      required: [current_password, new_password]
+      properties:
+        current_password: { type: string }
+        new_password: { type: string, minLength: 6 }
+
+    ProjectMembershipSummary:
+      type: object
+      required: [id, name, role]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        role: { type: string }
+
+    MeResponse:
+      type: object
+      required: [id, email, full_name, is_super_admin, active, project_roles, projects]
+      properties:
+        id: { type: string }
+        email: { type: string }
+        full_name: { type: string }
+        is_super_admin: { type: boolean }
+        active: { type: boolean }
+        project_roles:
+          type: object
+          additionalProperties: { type: string }
+        projects:
+          type: array
+          items: { $ref: '#/components/schemas/ProjectMembershipSummary' }
+
     TokenResponse:
       type: object
-      required: [access_token, refresh_token, token_type]
+      required: [access_token, refresh_token, token_type, expires_in_s, user]
       properties:
         access_token: { type: string }
         refresh_token: { type: string }
         token_type: { type: string, example: bearer }
+        expires_in_s: { type: integer }
+        user: { $ref: '#/components/schemas/MeResponse' }
+
+    ProjectMemberResponse:
+      type: object
+      required: [user_id, email, full_name, role, is_super_admin, active, assigned_files_count]
+      properties:
+        user_id: { type: string }
+        email: { type: string }
+        full_name: { type: string }
+        role: { type: string }
+        is_super_admin: { type: boolean }
+        active: { type: boolean }
+        assigned_files_count: { type: integer }
+
+    ProjectMemberAddRequest:
+      type: object
+      required: [user_id, role]
+      properties:
+        user_id: { type: string }
+        role: { type: string, enum: [admin, reviewer, annotator] }
+
+    AssignAudioRequest:
+      type: object
+      properties:
+        assignee_id: { type: string, nullable: true }
+        due_at: { type: string, format: date-time, nullable: true }
+
+    AudioAssignmentSummary:
+      type: object
+      required: [task_id, assignee_id, assignee_name, assignee_email, segment_count, done_segment_count, remaining_segment_count, is_full_file, state]
+      properties:
+        task_id: { type: string }
+        assignee_id: { type: string }
+        assignee_name: { type: string }
+        assignee_email: { type: string }
+        segment_count: { type: integer }
+        done_segment_count: { type: integer, default: 0 }
+        remaining_segment_count: { type: integer, default: 0 }
+        is_full_file: { type: boolean }
+        state: { type: string }
+        due_at: { type: string, format: date-time, nullable: true }
+
+    BatchAssignSplitRequest:
+      type: object
+      required: [audio_ids]
+      properties:
+        audio_ids:
+          type: array
+          minItems: 1
+          items: { type: string }
+        assignee_ids:
+          type: array
+          items: { type: string }
+        mode:
+          type: string
+          enum: [rebalance, replace]
+          default: rebalance
+        due_at: { type: string, format: date-time, nullable: true }
+
+    AssigneeSplitSummary:
+      type: object
+      required: [assignee_id, assignee_name, segment_count, done_segment_count, remaining_segment_count, file_count]
+      properties:
+        assignee_id: { type: string }
+        assignee_name: { type: string }
+        segment_count: { type: integer }
+        done_segment_count: { type: integer, default: 0 }
+        remaining_segment_count: { type: integer, default: 0 }
+        file_count: { type: integer }
+
+    BatchAssignSplitResponse:
+      type: object
+      required: [project_id, updated_audio_count, total_segments, remaining_segments, preserved_done_segments, moved_segments, per_assignee, files]
+      properties:
+        project_id: { type: string }
+        updated_audio_count: { type: integer }
+        total_segments: { type: integer }
+        remaining_segments: { type: integer, default: 0 }
+        preserved_done_segments: { type: integer, default: 0 }
+        moved_segments: { type: integer, default: 0 }
+        per_assignee:
+          type: array
+          items: { $ref: '#/components/schemas/AssigneeSplitSummary' }
+        files:
+          type: array
+          items: { $ref: '#/components/schemas/AudioFileDetail' }
 
     Project:
       type: object
@@ -986,6 +1224,14 @@ components:
         codec: { type: string, nullable: true }
         snr_db: { type: number, nullable: true }
         consent_ok: { type: boolean }
+        assignee_id: { type: string, nullable: true }
+        assignee_name: { type: string, nullable: true }
+        due_at: { type: string, format: date-time, nullable: true }
+        assigned_segment_count: { type: integer, nullable: true }
+        remaining_segment_count: { type: integer, default: 0 }
+        assignments:
+          type: array
+          items: { $ref: '#/components/schemas/AudioAssignmentSummary' }
         created_at: { type: string, format: date-time, nullable: true }
         segment_count: { type: integer, default: 0 }
         artifacts:
@@ -1112,6 +1358,8 @@ components:
         id: { type: string }
         project_id: { type: string, nullable: true }
         user_id: { type: string, nullable: true }
+        user_email: { type: string, nullable: true }
+        user_name: { type: string, nullable: true }
         entity: { type: string }
         entity_id: { type: string }
         action: { type: string }

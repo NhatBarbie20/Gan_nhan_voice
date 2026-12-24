@@ -30,6 +30,7 @@ from vn_voice_shared.text_norm import compute_wer, normalize_vietnamese_text
 from voice_pipeline.adapters import slice_wav_bytes
 
 from voice_api.core.config import Settings
+from voice_api.core.security import create_resource_token
 from voice_api.db.base import generate_id, utc_now
 from voice_api.db.models import (
     AsrJudgement,
@@ -175,20 +176,28 @@ class ExportService:
         self.db = db
         self.settings = settings
 
-    def _to_response(self, row: ExportJob) -> ExportJobResponse:
+    def _to_response(self, row: ExportJob, user_id: str | None = None) -> ExportJobResponse:
+        qs = ""
+        if user_id:
+            tok = create_resource_token(user_id, f"export:{row.id}", self.settings)
+            qs = f"?token={tok}"
         return ExportJobResponse(
             id=row.id,
             project_id=row.project_id,
             format=row.format,
             schema_version=row.schema_version,
             uri=row.uri,
-            download_url=f"{self.settings.api_prefix}/exports/{row.id}/download",
+            download_url=f"{self.settings.api_prefix}/exports/{row.id}/download{qs}",
             filter=dict(row.filter or {}),
             manifest=dict(row.manifest or {}),
             created_at=row.created_at,
         )
 
-    def create_export(self, req: CreateExportRequest) -> ExportJobResponse:
+    def create_export(
+        self,
+        req: CreateExportRequest,
+        actor_id: str | None = None,
+    ) -> ExportJobResponse:
         project = self.db.get(Project, req.project_id)
         if project is None:
             raise ProjectNotFoundError(f"Project not found: {req.project_id}")
@@ -1076,10 +1085,12 @@ class ExportService:
             schema_version=1,
             uri=f"local://exports/{req.project_id}/{export_id}/{zip_path.name}",
             manifest=manifest,
+            created_by=actor_id,
         )
         self.db.add(export_row)
         self.db.add(
             AuditLog(
+                user_id=actor_id,
                 project_id=req.project_id,
                 entity="export",
                 entity_id=export_id,
@@ -1092,9 +1103,13 @@ class ExportService:
             )
         )
         self.db.commit()
-        return self._to_response(export_row)
+        return self._to_response(export_row, user_id=actor_id)
 
-    def list_exports(self, project_id: str) -> list[ExportJobResponse]:
+    def list_exports(
+        self,
+        project_id: str,
+        user_id: str | None = None,
+    ) -> list[ExportJobResponse]:
         rows = (
             self.db.execute(
                 select(ExportJob)
@@ -1104,13 +1119,17 @@ class ExportService:
             .scalars()
             .all()
         )
-        return [self._to_response(r) for r in rows]
+        return [self._to_response(r, user_id=user_id) for r in rows]
 
-    def get_export(self, export_id: str) -> ExportJobResponse:
+    def get_export(
+        self,
+        export_id: str,
+        user_id: str | None = None,
+    ) -> ExportJobResponse:
         row = self.db.get(ExportJob, export_id)
         if row is None:
             raise ExportNotFoundError(f"Export not found: {export_id}")
-        return self._to_response(row)
+        return self._to_response(row, user_id=user_id)
 
     def resolve_export_zip_path(self, export_id: str) -> tuple[ExportJob, Path]:
         row = self.db.get(ExportJob, export_id)

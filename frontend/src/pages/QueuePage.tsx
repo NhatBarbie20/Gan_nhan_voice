@@ -5,10 +5,10 @@ import { useNavigate } from "react-router-dom";
 
 import { apiFetch } from "../api/client";
 import type { components } from "../api/schema";
+import { useAuth } from "../context/RolePreviewContext";
 
 type AudioFileDetail = components["schemas"]["AudioFileDetail"];
-
-const PROJECT_ID = "proj_01";
+type AuditLogEntry = components["schemas"]["AuditLogEntry"];
 
 const STATUS_TAG: Record<string, { label: string; color: string }> = {
   pending: { label: "Đang xử lý", color: "processing" },
@@ -19,37 +19,52 @@ const STATUS_TAG: Record<string, { label: string; color: string }> = {
 
 export default function QueuePage() {
   const navigate = useNavigate();
+  const { activeProjectId, role } = useAuth();
+  const isAdmin = role === "super_admin" || role === "admin";
 
-  const audioQuery = useQuery<AudioFileDetail[]>({
-    queryKey: ["project-audio", PROJECT_ID],
-    queryFn: () => apiFetch<AudioFileDetail[]>(`/projects/${PROJECT_ID}/audio`),
+  const queueQuery = useQuery<AudioFileDetail[]>({
+    queryKey: ["my-queue", activeProjectId],
+    queryFn: () => apiFetch<AudioFileDetail[]>(`/me/queue?project_id=${activeProjectId}`),
     retry: 1,
   });
 
-  const allFiles = audioQuery.data ?? [];
-  const todoFiles = allFiles.filter((f) => f.status === "todo");
+  const historyQuery = useQuery<AuditLogEntry[]>({
+    queryKey: ["my-history"],
+    queryFn: () => apiFetch<AuditLogEntry[]>("/me/history?limit=100"),
+    retry: 1,
+  });
+
+  const allFiles = queueQuery.data ?? [];
+  const todoFiles = allFiles.filter((f) => f.status !== "done");
   const doneFiles = allFiles.filter((f) => f.status === "done");
 
   return (
     <Space direction="vertical" size={16} style={{ width: "100%" }}>
       <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
         <div>
-          <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>Hàng đợi file cần gán</h1>
+          <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>Hàng đợi của tôi</h1>
           <Typography.Text type="secondary">
-            Danh sách thật từ DB project {PROJECT_ID} (tự cập nhật khi có file hoàn tất VAD &amp; ASR)
+            Danh sách file được giao cho bạn trong project {activeProjectId} và lịch sử thao tác cá nhân
           </Typography.Text>
         </div>
         <Space>
-          <Tag color="cyan">{todoFiles.length} sẵn sàng gán</Tag>
+          <Tag color="cyan">{todoFiles.length} đang chờ</Tag>
           <Tag color="success">{doneFiles.length} đã nộp</Tag>
-          <Button icon={<ReloadOutlined />} onClick={() => audioQuery.refetch()} loading={audioQuery.isFetching}>
+          <Button
+            icon={<ReloadOutlined />}
+            onClick={() => {
+              queueQuery.refetch();
+              historyQuery.refetch();
+            }}
+            loading={queueQuery.isFetching || historyQuery.isFetching}
+          >
             Làm mới
           </Button>
         </Space>
       </div>
 
-      {audioQuery.isError && (
-        <Alert type="error" showIcon message={(audioQuery.error as Error).message} />
+      {queueQuery.isError && (
+        <Alert type="error" showIcon message={(queueQuery.error as Error).message} />
       )}
 
       <Card size="small" style={{ borderColor: "var(--color-border)" }}>
@@ -57,11 +72,11 @@ export default function QueuePage() {
           items={[
             {
               key: "todo",
-              label: `Sẵn sàng gán (${todoFiles.length})`,
+              label: `Cần làm (${todoFiles.length})`,
               children: (
                 <Table
                   size="small"
-                  loading={audioQuery.isLoading}
+                  loading={queueQuery.isLoading}
                   rowKey="id"
                   pagination={{ pageSize: 10 }}
                   dataSource={todoFiles}
@@ -69,11 +84,13 @@ export default function QueuePage() {
                     emptyText: (
                       <Empty
                         image={Empty.PRESENTED_IMAGE_SIMPLE}
-                        description="Chưa có file nào sẵn sàng gán nhãn."
+                        description="Chưa có file nào được giao cho bạn."
                       >
-                        <Button type="primary" icon={<FolderOpenOutlined />} onClick={() => navigate("/files")}>
-                          Tới File &amp; Pipeline
-                        </Button>
+                        {isAdmin && (
+                          <Button type="primary" icon={<FolderOpenOutlined />} onClick={() => navigate("/files")}>
+                            Tới File &amp; Phân công
+                          </Button>
+                        )}
                       </Empty>
                     ),
                   }}
@@ -85,7 +102,25 @@ export default function QueuePage() {
                       key: "duration_s",
                       render: (v?: number | null) => (v ? `${v.toFixed(1)} s` : "—"),
                     },
-                    { title: "Đoạn VAD", dataIndex: "segment_count", key: "segment_count", align: "right" },
+                    {
+                      title: "Đoạn được giao",
+                      key: "segment_count",
+                      align: "right",
+                      render: (_, row) => {
+                        const total = row.segment_count ?? 0;
+                        const mine = row.assigned_segment_count;
+                        if (mine !== null && mine !== undefined && mine < total) {
+                          return <Tag color="cyan">{mine} / {total} đoạn</Tag>;
+                        }
+                        return <span>{total} đoạn</span>;
+                      },
+                    },
+                    {
+                      title: "Hạn hoàn thành",
+                      dataIndex: "due_at",
+                      key: "due_at",
+                      render: (v?: string | null) => (v ? new Date(v).toLocaleDateString("vi-VN") : "—"),
+                    },
                     {
                       title: "Trạng thái",
                       dataIndex: "status",
@@ -126,7 +161,19 @@ export default function QueuePage() {
                   locale={{ emptyText: "Chưa có file nào được nộp." }}
                   columns={[
                     { title: "File", dataIndex: "name", key: "name", render: (v: string) => <span className="mono">{v}</span> },
-                    { title: "Đoạn VAD", dataIndex: "segment_count", key: "segment_count", align: "right" },
+                    {
+                      title: "Đoạn được giao",
+                      key: "segment_count",
+                      align: "right",
+                      render: (_, row) => {
+                        const total = row.segment_count ?? 0;
+                        const mine = row.assigned_segment_count;
+                        if (mine !== null && mine !== undefined && mine < total) {
+                          return <Tag color="cyan">{mine} / {total} đoạn</Tag>;
+                        }
+                        return <span>{total} đoạn</span>;
+                      },
+                    },
                     {
                       title: "Trạng thái",
                       dataIndex: "status",
@@ -142,6 +189,45 @@ export default function QueuePage() {
                           Xem lại
                         </Button>
                       ),
+                    },
+                  ]}
+                />
+              ),
+            },
+            {
+              key: "history",
+              label: `Lịch sử của tôi (${historyQuery.data?.length ?? 0})`,
+              children: (
+                <Table
+                  size="small"
+                  loading={historyQuery.isLoading}
+                  rowKey="id"
+                  pagination={{ pageSize: 12 }}
+                  dataSource={historyQuery.data ?? []}
+                  locale={{ emptyText: "Chưa có lịch sử thao tác nào." }}
+                  columns={[
+                    { title: "Đối tượng", dataIndex: "entity", key: "entity", render: (v: string) => <Tag>{v}</Tag> },
+                    { title: "Hành động", dataIndex: "action", key: "action", render: (v: string) => <span className="mono">{v}</span> },
+                    {
+                      title: "Project",
+                      dataIndex: "project_id",
+                      key: "project_id",
+                      render: (v?: string | null) => v || "—",
+                    },
+                    {
+                      title: "Chi tiết",
+                      key: "payload",
+                      render: (_, row) => (
+                        <span className="mono" style={{ fontSize: 11 }}>
+                          {JSON.stringify(row.after ?? row.before ?? {})}
+                        </span>
+                      ),
+                    },
+                    {
+                      title: "Thời gian",
+                      dataIndex: "at",
+                      key: "at",
+                      render: (v?: string | null) => (v ? new Date(v).toLocaleString("vi-VN") : "—"),
                     },
                   ]}
                 />

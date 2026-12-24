@@ -19,6 +19,7 @@ from vn_voice_shared.text_norm import (
 )
 
 from voice_api.core.config import Settings
+from voice_api.core.security import create_resource_token
 from voice_api.db.base import utc_now
 from voice_api.db.models import (
     AsrJudgement,
@@ -28,6 +29,7 @@ from voice_api.db.models import (
     Job,
     Project,
     Segment,
+    Task,
     Transcript,
     User,
 )
@@ -193,6 +195,8 @@ class AuditLogEntry(BaseModel):
     id: str
     project_id: str | None = None
     user_id: str | None = None
+    user_email: str | None = None
+    user_name: str | None = None
     entity: str
     entity_id: str
     action: str
@@ -287,17 +291,36 @@ class WorkspaceService:
             version=seg.version,
         )
 
-    def get_project_stats(self, project_id: str) -> ProjectStatsResponse:
+    def get_project_stats(
+        self,
+        project_id: str,
+        assignee_id: str | None = None,
+    ) -> ProjectStatsResponse:
         project = self._require_project(project_id)
-        audios = (
-            self.db.execute(
-                select(AudioFile)
-                .where(AudioFile.project_id == project_id)
-                .order_by(AudioFile.created_at.desc())
+        stmt = select(AudioFile).where(AudioFile.project_id == project_id)
+        my_tasks_by_audio: dict[str, list[Task]] = {}
+        if assignee_id is not None:
+            my_tasks = (
+                self.db.execute(
+                    select(Task).where(
+                        Task.project_id == project_id,
+                        Task.assignee_id == assignee_id,
+                        Task.type == "annotate",
+                    )
+                )
+                .scalars()
+                .all()
             )
-            .scalars()
-            .all()
-        )
+            for t in my_tasks:
+                my_tasks_by_audio.setdefault(t.audio_id, []).append(t)
+            task_audio_ids = list(my_tasks_by_audio.keys())
+            if task_audio_ids:
+                stmt = stmt.where(
+                    (AudioFile.assignee_id == assignee_id) | AudioFile.id.in_(task_audio_ids)
+                )
+            else:
+                stmt = stmt.where(AudioFile.assignee_id == assignee_id)
+        audios = self.db.execute(stmt.order_by(AudioFile.created_at.desc())).scalars().all()
         audio_ids = [a.id for a in audios]
         total_duration_s = round(sum(float(a.duration_s or 0.0) for a in audios), 3)
         file_status_counts = Counter(a.status for a in audios)
@@ -320,6 +343,19 @@ class WorkspaceService:
                 .scalars()
                 .all()
             )
+            if assignee_id is not None:
+                audio_by_id = {a.id: a for a in audios}
+                filtered_segs: list[Segment] = []
+                for s in segs:
+                    a = audio_by_id.get(s.audio_id)
+                    a_tasks = my_tasks_by_audio.get(s.audio_id, [])
+                    if (a and a.assignee_id == assignee_id and not a_tasks) or any(
+                        not (t.segment_ids or []) for t in a_tasks
+                    ):
+                        filtered_segs.append(s)
+                    elif any(s.id in (t.segment_ids or []) for t in a_tasks):
+                        filtered_segs.append(s)
+                segs = filtered_segs
             speakers_count = len(
                 self.db.execute(
                     select(FileSpeaker.id).where(FileSpeaker.audio_id.in_(audio_ids))
@@ -526,12 +562,21 @@ class WorkspaceService:
 
         return audio, wav_path, peaks_path if peaks_path.exists() else None
 
-    def get_audio_media_info(self, audio_id: str) -> AudioMediaResponse:
+    def get_audio_media_info(
+        self,
+        audio_id: str,
+        user_id: str | None = None,
+    ) -> AudioMediaResponse:
         audio = self.db.get(AudioFile, audio_id)
         if audio is None:
             raise AudioNotFoundError(f"Audio not found: {audio_id}")
 
         ttl = self.settings.presigned_url_ttl_seconds
+        media_qs = ""
+        if user_id:
+            tok = create_resource_token(user_id, f"audio:{audio_id}", self.settings, ttl)
+            media_qs = f"?token={tok}"
+
         first_16k = audio.uri_16k[0] if audio.uri_16k else ""
         s3_audio = _parse_s3_uri(first_16k)
         s3_peaks = _parse_s3_uri(audio.uri_peaks or "")
@@ -541,7 +586,7 @@ class WorkspaceService:
             peaks_url = (
                 self.storage.generate_presigned_get(s3_peaks[0], s3_peaks[1], ttl)
                 if s3_peaks
-                else f"{self.settings.api_prefix}/audio/{audio_id}/peaks"
+                else f"{self.settings.api_prefix}/audio/{audio_id}/peaks{media_qs}"
             )
             return AudioMediaResponse(
                 audio_url=audio_url,
@@ -553,8 +598,8 @@ class WorkspaceService:
             )
 
         return AudioMediaResponse(
-            audio_url=f"{self.settings.api_prefix}/audio/{audio_id}/stream",
-            peaks_url=f"{self.settings.api_prefix}/audio/{audio_id}/peaks",
+            audio_url=f"{self.settings.api_prefix}/audio/{audio_id}/stream{media_qs}",
+            peaks_url=f"{self.settings.api_prefix}/audio/{audio_id}/peaks{media_qs}",
             expires_in_s=ttl,
             duration_s=audio.duration_s,
             sample_rate=audio.sample_rate,
@@ -562,7 +607,10 @@ class WorkspaceService:
         )
 
     def update_segment(
-        self, segment_id: str, payload: SegmentPatchRequest
+        self,
+        segment_id: str,
+        payload: SegmentPatchRequest,
+        actor_id: str | None = None,
     ) -> SegmentDetailResponse:
         seg = self.db.get(Segment, segment_id)
         if seg is None:
@@ -587,10 +635,13 @@ class WorkspaceService:
             seg.end_ms = max(seg.start_ms, payload.end_ms)
         if payload.work_ms:
             seg.work_ms = int(seg.work_ms or 0) + payload.work_ms
+        if actor_id:
+            seg.last_editor_id = actor_id
         seg.version = int(seg.version or 1) + 1
 
         self.db.add(
             AuditLog(
+                user_id=actor_id,
                 project_id=audio.project_id if audio else None,
                 entity="segment",
                 entity_id=seg.id,
@@ -603,7 +654,10 @@ class WorkspaceService:
         return self._segment_to_detail(seg)
 
     def save_transcript(
-        self, segment_id: str, payload: TranscriptSaveRequest
+        self,
+        segment_id: str,
+        payload: TranscriptSaveRequest,
+        actor_id: str | None = None,
     ) -> SegmentDetailResponse:
         seg = self.db.get(Segment, segment_id)
         if seg is None:
@@ -622,16 +676,20 @@ class WorkspaceService:
             text_spoken=payload.text_spoken or normalize_vietnamese_text(payload.text),
             words=[],
             aligned_by="manual",
+            created_by=actor_id,
         )
         self.db.add(tr)
         self.db.flush()
         seg.current_transcript_id = tr.id
         seg.status = "editing"
+        if actor_id:
+            seg.last_editor_id = actor_id
         seg.work_ms = int(seg.work_ms or 0) + payload.work_ms
         seg.version = int(seg.version or 1) + 1
 
         self.db.add(
             AuditLog(
+                user_id=actor_id,
                 project_id=audio.project_id if audio else None,
                 entity="segment",
                 entity_id=seg.id,
@@ -642,7 +700,12 @@ class WorkspaceService:
         self.db.commit()
         return self._segment_to_detail(seg)
 
-    def record_verdict(self, segment_id: str, payload: VerdictRequest) -> SegmentDetailResponse:
+    def record_verdict(
+        self,
+        segment_id: str,
+        payload: VerdictRequest,
+        actor_id: str | None = None,
+    ) -> SegmentDetailResponse:
         seg = self.db.get(Segment, segment_id)
         if seg is None:
             raise SegmentNotFoundError(f"Segment not found: {segment_id}")
@@ -700,6 +763,7 @@ class WorkspaceService:
             text_spoken=payload.text_spoken or normalize_vietnamese_text(final_text),
             words=[],
             aligned_by="manual",
+            created_by=actor_id,
         )
         self.db.add(tr)
         self.db.flush()
@@ -710,16 +774,20 @@ class WorkspaceService:
                 verdict=payload.verdict,
                 error_types=error_types,
                 wer_vs_final=wer,
+                user_id=actor_id,
             )
         )
         seg.current_transcript_id = tr.id
         seg.status = "editing"
+        if actor_id:
+            seg.last_editor_id = actor_id
         seg.work_ms = int(seg.work_ms or 0) + payload.work_ms
         seg.version = int(seg.version or 1) + 1
 
         audio = self.db.get(AudioFile, seg.audio_id)
         self.db.add(
             AuditLog(
+                user_id=actor_id,
                 project_id=audio.project_id if audio else None,
                 entity="segment",
                 entity_id=seg.id,
@@ -730,17 +798,27 @@ class WorkspaceService:
         self.db.commit()
         return self._segment_to_detail(seg)
 
-    def submit_audio(self, audio_id: str) -> SubmitAudioResponse:
+    def submit_audio(
+        self,
+        audio_id: str,
+        actor_id: str | None = None,
+        allowed_segment_ids: set[str] | None = None,
+    ) -> SubmitAudioResponse:
         audio = self.db.get(AudioFile, audio_id)
         if audio is None:
             raise AudioNotFoundError(f"Audio not found: {audio_id}")
 
-        segs = (
+        all_segs = (
             self.db.execute(
                 select(Segment).where(Segment.audio_id == audio_id, Segment.superseded.is_(False))
             )
             .scalars()
             .all()
+        )
+        segs = (
+            [s for s in all_segs if s.id in allowed_segment_ids]
+            if allowed_segment_ids is not None
+            else all_segs
         )
         seg_ids = [s.id for s in segs]
         judged_ids: set[str] = set()
@@ -769,14 +847,50 @@ class WorkspaceService:
                 s.status = "accepted"
                 accepted += 1
 
-        audio.status = "done"
-        audio.submitted_at = utc_now()
+        if allowed_segment_ids is not None and actor_id:
+            my_open_tasks = (
+                self.db.execute(
+                    select(Task).where(
+                        Task.audio_id == audio.id,
+                        Task.assignee_id == actor_id,
+                        Task.type == "annotate",
+                        Task.state != "done",
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for task in my_open_tasks:
+                task.state = "done"
+        else:
+            open_tasks = (
+                self.db.execute(
+                    select(Task).where(
+                        Task.audio_id == audio.id,
+                        Task.type == "annotate",
+                        Task.state != "done",
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for task in open_tasks:
+                task.state = "done"
+
+        all_done = all(
+            s.status in {"accepted", "approved", "discarded"} for s in all_segs
+        )
+        if allowed_segment_ids is None or all_done:
+            audio.status = "done"
+            audio.submitted_at = utc_now()
+
         self.db.add(
             AuditLog(
+                user_id=actor_id,
                 project_id=audio.project_id,
                 entity="audio_file",
                 entity_id=audio.id,
-                action="submit",
+                action="submit" if allowed_segment_ids is None else "submit_slice",
                 after={"accepted_segments": accepted, "discarded_segments": discarded},
             )
         )
@@ -808,7 +922,12 @@ class WorkspaceService:
             "speaker_id": sp.speaker_id,
         }
 
-    def update_project(self, project_id: str, payload: ProjectUpdateRequest) -> dict[str, Any]:
+    def update_project(
+        self,
+        project_id: str,
+        payload: ProjectUpdateRequest,
+        actor_id: str | None = None,
+    ) -> dict[str, Any]:
         project = self._require_project(project_id)
         if payload.name is not None:
             project.name = payload.name
@@ -827,6 +946,7 @@ class WorkspaceService:
 
         self.db.add(
             AuditLog(
+                user_id=actor_id,
                 project_id=project.id,
                 entity="project",
                 entity_id=project.id,
@@ -913,11 +1033,20 @@ class WorkspaceService:
             .scalars()
             .all()
         )
+        user_ids = list({r.user_id for r in rows if r.user_id})
+        user_map: dict[str, User] = {}
+        if user_ids:
+            user_map = {
+                u.id: u
+                for u in self.db.execute(select(User).where(User.id.in_(user_ids))).scalars().all()
+            }
         return [
             AuditLogEntry(
                 id=r.id,
                 project_id=r.project_id,
                 user_id=r.user_id,
+                user_email=user_map[r.user_id].email if r.user_id in user_map else None,
+                user_name=user_map[r.user_id].full_name if r.user_id in user_map else None,
                 entity=r.entity,
                 entity_id=r.entity_id,
                 action=r.action,

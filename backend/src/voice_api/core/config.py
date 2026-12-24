@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     jwt_access_ttl_minutes: int = 30
     jwt_refresh_ttl_days: int = 7
 
+    initial_superadmin_email: str = "admin@voicelabel.local"
+    initial_superadmin_password: str = "Admin@123456"
+    initial_superadmin_name: str = "Super Admin"
+
     pipeline_mode: str = "stub"
     models_config_path: str = "configs/models.example.yaml"
     sentry_dsn: str = ""

@@ -6,6 +6,7 @@ import {
   ExportOutlined,
   FolderOpenOutlined,
   InboxOutlined,
+  KeyOutlined,
   LogoutOutlined,
   ProjectOutlined,
   QuestionCircleOutlined,
@@ -13,13 +14,26 @@ import {
   SoundOutlined,
   UserOutlined,
 } from "@ant-design/icons";
-import { Button, Layout, Menu, Select, Space, Tag, Typography } from "antd";
+import {
+  Button,
+  Dropdown,
+  Form,
+  Input,
+  Layout,
+  Menu,
+  Modal,
+  Select,
+  Space,
+  Tag,
+  Typography,
+} from "antd";
 import type { MenuProps } from "antd";
-import { useEffect, type ReactNode } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useEffect, useState, type ReactNode } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 
+import { apiFetch } from "../api/client";
 import { ContextualHelpDrawer } from "../components/ContextualHelpDrawer";
-import { ROLE_LABELS, useRolePreview, type AppRole } from "../context/RolePreviewContext";
+import { ROLE_LABELS, useAuth, type AppRole } from "../context/RolePreviewContext";
 
 const { Header, Sider, Content } = Layout;
 
@@ -46,7 +60,7 @@ const NAV_GROUPS: NavGroup[] = [
         key: "/queue",
         label: "Hàng đợi của tôi",
         icon: <InboxOutlined />,
-        roles: ["reviewer", "annotator", "admin"],
+        roles: ["super_admin", "admin", "reviewer", "annotator"],
       },
       { key: "/editor", label: "Gán nhãn (Editor)", icon: <AudioOutlined />, roles: ["super_admin", "admin", "reviewer", "annotator"] },
       {
@@ -61,7 +75,7 @@ const NAV_GROUPS: NavGroup[] = [
     key: "manage",
     label: "Quản lý dữ liệu",
     items: [
-      { key: "/projects", label: "Project & Cài đặt", icon: <ProjectOutlined />, roles: ["super_admin", "admin"] },
+      { key: "/projects", label: "Project & Thành viên", icon: <ProjectOutlined />, roles: ["super_admin", "admin"] },
       { key: "/files", label: "File & Phân công", icon: <FolderOpenOutlined />, roles: ["super_admin", "admin"] },
       { key: "/exports", label: "QA & Export", icon: <ExportOutlined />, roles: ["super_admin", "admin"] },
     ],
@@ -87,7 +101,7 @@ const ROUTE_TITLES: Record<string, string> = {
   "/": "Dashboard & Pipeline",
   "/queue": "Hàng đợi của tôi",
   "/review": "Duyệt chéo",
-  "/projects": "Project & Cài đặt",
+  "/projects": "Project & Thành viên",
   "/files": "File & Phân công",
   "/exports": "QA & Export Dataset",
   "/admin": "Quản trị hệ thống",
@@ -95,12 +109,35 @@ const ROUTE_TITLES: Record<string, string> = {
   "/guide": "Hướng dẫn sử dụng",
 };
 
+const ROLE_TAG_COLOR: Record<AppRole, string> = {
+  super_admin: "purple",
+  admin: "cyan",
+  reviewer: "gold",
+  annotator: "default",
+};
+
 export function AppLayout({ children }: { children: ReactNode }) {
-  const { role, setRole, notify, liveMessage, helpOpen, setHelpOpen } = useRolePreview();
+  const {
+    user,
+    role,
+    activeProjectId,
+    setActiveProjectId,
+    logout,
+    notify,
+    liveMessage,
+    helpOpen,
+    setHelpOpen,
+  } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const [pwModalOpen, setPwModalOpen] = useState(false);
+  const [pwSaving, setPwSaving] = useState(false);
+  const [pwForm] = Form.useForm<{
+    current_password: string;
+    new_password: string;
+    confirm_password: string;
+  }>();
 
-  // Global Shift+? shortcut to toggle contextual help drawer when not typing
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -139,6 +176,65 @@ export function AppLayout({ children }: { children: ReactNode }) {
   const currentTitle = location.pathname.startsWith("/editor")
     ? "Gán nhãn thoại (Editor)"
     : ROUTE_TITLES[location.pathname] ?? "VoiceLabel Studio";
+
+  const handleChangePassword = async (values: {
+    current_password: string;
+    new_password: string;
+  }) => {
+    setPwSaving(true);
+    try {
+      await apiFetch("/auth/change-password", {
+        method: "POST",
+        body: JSON.stringify({
+          current_password: values.current_password,
+          new_password: values.new_password,
+        }),
+      });
+      notify("success", "Đã đổi mật khẩu thành công.");
+      setPwModalOpen(false);
+      pwForm.resetFields();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Không thể đổi mật khẩu.");
+    } finally {
+      setPwSaving(false);
+    }
+  };
+
+  const userMenuItems: MenuProps["items"] = [
+    {
+      key: "info",
+      disabled: true,
+      label: (
+        <div>
+          <div style={{ fontWeight: 600, color: "var(--color-text)" }}>
+            {user?.full_name || user?.email}
+          </div>
+          <div className="mono" style={{ fontSize: 11 }}>
+            {user?.email}
+          </div>
+        </div>
+      ),
+    },
+    { type: "divider" },
+    {
+      key: "password",
+      icon: <KeyOutlined />,
+      label: "Đổi mật khẩu",
+      onClick: () => setPwModalOpen(true),
+    },
+    {
+      key: "logout",
+      icon: <LogoutOutlined />,
+      danger: true,
+      label: "Đăng xuất",
+      onClick: () => {
+        logout();
+        navigate("/login", { replace: true });
+      },
+    },
+  ];
+
+  const projects = user?.projects ?? [];
 
   return (
     <Layout style={{ minHeight: "100vh" }}>
@@ -190,7 +286,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
             alignItems: "center",
             justifyContent: "space-between",
             gap: 12,
-            borderBottom: "1px solid var(--color-border)",
+            borderBottom: "1px solid #bae6fd",
             lineHeight: "normal",
             position: "sticky",
             top: 0,
@@ -201,49 +297,58 @@ export function AppLayout({ children }: { children: ReactNode }) {
             <Typography.Text strong style={{ fontSize: 14, whiteSpace: "nowrap" }}>
               {currentTitle}
             </Typography.Text>
-            <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
-              On-Premise
-            </Tag>
+            {projects.length > 0 && (
+              <div className="header-pill">
+                <ProjectOutlined
+                  aria-hidden="true"
+                  style={{ color: "var(--color-primary)", fontSize: 13 }}
+                />
+                <span
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 600,
+                    color: "var(--color-primary-hover)",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  Project:
+                </span>
+                <Select
+                  variant="borderless"
+                  size="small"
+                  className="header-pill-select"
+                  aria-label="Chọn project làm việc"
+                  value={activeProjectId}
+                  style={{ minWidth: 145, maxWidth: 230 }}
+                  onChange={setActiveProjectId}
+                  options={projects.map((p) => ({
+                    value: p.id,
+                    label: p.name,
+                  }))}
+                />
+              </div>
+            )}
           </Space>
 
           <Space size={10}>
             <Button
               size="small"
+              className="header-pill-btn"
               icon={<QuestionCircleOutlined />}
               onClick={() => setHelpOpen(true)}
             >
               Hướng dẫn (?)
             </Button>
-            <Space size={6}>
-              <UserOutlined aria-hidden="true" style={{ color: "var(--color-text-muted)" }} />
-              <label
-                htmlFor="dev-role-select"
-                style={{ fontSize: 12, color: "var(--color-text-muted)" }}
-              >
-                Vai trò:
-              </label>
-              <Select
-                id="dev-role-select"
-                size="small"
-                value={role}
-                style={{ width: 140 }}
-                onChange={(value: AppRole) => {
-                  setRole(value);
-                  notify("info", `Đang xem giao diện vai trò ${ROLE_LABELS[value]}`);
-                }}
-                options={(Object.keys(ROLE_LABELS) as AppRole[]).map((key) => ({
-                  value: key,
-                  label: ROLE_LABELS[key],
-                }))}
-              />
-            </Space>
-            <Link
-              to="/login"
-              aria-label="Mở màn đăng nhập"
-              style={{ color: "var(--color-text-muted)", display: "inline-flex" }}
-            >
-              <LogoutOutlined />
-            </Link>
+            <Dropdown menu={{ items: userMenuItems }} trigger={["click"]} placement="bottomRight">
+              <Button size="small" className="header-pill-btn" icon={<UserOutlined />}>
+                <Space size={6}>
+                  <span>{user?.full_name || user?.email}</span>
+                  <Tag color={ROLE_TAG_COLOR[role]} style={{ marginInlineEnd: 0 }}>
+                    {ROLE_LABELS[role]}
+                  </Tag>
+                </Space>
+              </Button>
+            </Dropdown>
           </Space>
         </Header>
 
@@ -257,6 +362,57 @@ export function AppLayout({ children }: { children: ReactNode }) {
       </Layout>
 
       <ContextualHelpDrawer />
+
+      <Modal
+        title="Đổi mật khẩu"
+        open={pwModalOpen}
+        onCancel={() => {
+          setPwModalOpen(false);
+          pwForm.resetFields();
+        }}
+        onOk={() => pwForm.submit()}
+        okText="Lưu mật khẩu"
+        cancelText="Hủy"
+        confirmLoading={pwSaving}
+      >
+        <Form form={pwForm} layout="vertical" onFinish={handleChangePassword}>
+          <Form.Item
+            label="Mật khẩu hiện tại"
+            name="current_password"
+            rules={[{ required: true, message: "Nhập mật khẩu hiện tại" }]}
+          >
+            <Input.Password autoComplete="current-password" />
+          </Form.Item>
+          <Form.Item
+            label="Mật khẩu mới (tối thiểu 6 ký tự)"
+            name="new_password"
+            rules={[
+              { required: true, message: "Nhập mật khẩu mới" },
+              { min: 6, message: "Tối thiểu 6 ký tự" },
+            ]}
+          >
+            <Input.Password autoComplete="new-password" />
+          </Form.Item>
+          <Form.Item
+            label="Nhập lại mật khẩu mới"
+            name="confirm_password"
+            dependencies={["new_password"]}
+            rules={[
+              { required: true, message: "Xác nhận mật khẩu mới" },
+              ({ getFieldValue }) => ({
+                validator(_, value) {
+                  if (!value || getFieldValue("new_password") === value) {
+                    return Promise.resolve();
+                  }
+                  return Promise.reject(new Error("Mật khẩu xác nhận không khớp"));
+                },
+              }),
+            ]}
+          >
+            <Input.Password autoComplete="new-password" />
+          </Form.Item>
+        </Form>
+      </Modal>
 
       <div role="status" aria-live="polite" aria-atomic="true" className="visually-hidden">
         {liveMessage}

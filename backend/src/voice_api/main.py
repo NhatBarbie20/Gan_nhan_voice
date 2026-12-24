@@ -6,19 +6,16 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from voice_api.api.routers.auth import router as auth_router
 from voice_api.api.routers.health import router as health_router
 from voice_api.api.routers.ingest import router as ingest_router
 from voice_api.api.routers.stubs import (
     audio_router,
-    auth_router,
-    exports_router,
     models_router,
-    projects_router,
     reviews_router,
     segments_router,
     tasks_router,
     tts_router,
-    users_router,
 )
 from voice_api.api.routers.workspace import router as workspace_router
 from voice_api.core.config import get_settings
@@ -51,16 +48,13 @@ def create_app() -> FastAPI:
     app.include_router(health_router)
     for router in (
         auth_router,
-        users_router,
-        models_router,
         ingest_router,
         workspace_router,
-        projects_router,
+        models_router,
         audio_router,
         segments_router,
         tasks_router,
         reviews_router,
-        exports_router,
         tts_router,
     ):
         app.include_router(router, prefix=settings.api_prefix)

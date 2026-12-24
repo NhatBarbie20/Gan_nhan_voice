@@ -16,8 +16,9 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 from voice_api.core.config import Settings, get_settings
+from voice_api.core.security import create_access_token, hash_password
 from voice_api.db import session as db_session
-from voice_api.db.models import AudioFile, AuditLog, Base, Job, Project, Segment, Transcript
+from voice_api.db.models import AudioFile, AuditLog, Base, Job, Project, Segment, Transcript, User
 from voice_api.db.session import get_db
 from voice_api.main import create_app
 from voice_api.services import pipeline_runner
@@ -95,6 +96,16 @@ def _setup_app(
 
     with testing_session() as db:
         db.add(Project(id="proj_01", name="Test Project", purposes=["stt"]))
+        sa = User(
+            id="usr_sa",
+            email="sa@test.local",
+            full_name="Test SA",
+            password_hash=hash_password("Pass123!"),
+            is_super_admin=True,
+            active=True,
+            must_change_password=False,
+        )
+        db.add(sa)
         db.commit()
 
     monkeypatch.setattr(db_session, "SessionLocal", testing_session)
@@ -138,7 +149,9 @@ def _setup_app(
     app.dependency_overrides[get_db] = _override_db
     app.dependency_overrides[get_settings] = lambda: test_settings
     app.dependency_overrides[get_storage_service] = lambda: _FakeStorage(fake_objects)
-    return TestClient(app), testing_session, dropzone_dir
+    token = create_access_token("usr_sa", True, test_settings)
+    client = TestClient(app, headers={"Authorization": f"Bearer {token}"})
+    return client, testing_session, dropzone_dir
 
 
 def test_offline_minio_fast_fails_under_one_second() -> None:
