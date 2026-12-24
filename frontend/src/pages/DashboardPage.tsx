@@ -1,7 +1,6 @@
 import {
   ArrowRightOutlined,
   AudioOutlined,
-  BookOutlined,
   FolderOpenOutlined,
   ReloadOutlined,
 } from "@ant-design/icons";
@@ -92,16 +91,11 @@ export default function DashboardPage() {
 
   return (
     <Space direction="vertical" size={16} style={{ width: "100%" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
-        <div>
-          <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>
-            Tổng quan dự án &amp; thống kê Pipeline
-          </h1>
-          <Typography.Text type="secondary">
-            {stats ? `Số liệu thật từ DB · Project: ${stats.project_name} (${stats.project_id})` : "Đang tải số liệu thật từ Backend API..."}
-          </Typography.Text>
-        </div>
-        <Space>
+      <div className="page-bar">
+        <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>
+          {stats?.project_name ?? "Tổng quan"}
+        </h1>
+        <Space size={8} wrap>
           <Button
             icon={<ReloadOutlined />}
             onClick={() => statsQuery.refetch()}
@@ -109,9 +103,32 @@ export default function DashboardPage() {
           >
             Làm mới
           </Button>
-          <Button icon={<BookOutlined />} onClick={() => navigate("/guide")}>
-            Hướng dẫn
-          </Button>
+          {isAdmin && (
+            <Button
+              type={totalFiles === 0 ? "primary" : "default"}
+              icon={<FolderOpenOutlined />}
+              onClick={() => navigate("/files")}
+            >
+              {totalFiles === 0 ? "Nhập file đầu tiên" : "File & Phân công"}
+            </Button>
+          )}
+          {!isAdmin && (
+            <Button
+              icon={<AudioOutlined />}
+              onClick={() => navigate("/queue")}
+            >
+              Hàng đợi
+            </Button>
+          )}
+          {latestReadyFile && (
+            <Button
+              type="primary"
+              icon={<AudioOutlined />}
+              onClick={() => navigate(`/editor/${latestReadyFile.id}`)}
+            >
+              Mở Editor
+            </Button>
+          )}
         </Space>
       </div>
 
@@ -119,72 +136,20 @@ export default function DashboardPage() {
         <Alert
           type="error"
           showIcon
-          message="Chưa kết nối được Backend API (:8000)"
-          description={`Hãy chạy start-dev.bat để xem thống kê thật từ DB. Chi tiết: ${(statsQuery.error as Error).message}`}
+          message="Chưa kết nối được API"
+          description={(statsQuery.error as Error).message}
         />
       )}
 
-      {/* Live Quick Action Bar */}
-      <Card
-        size="small"
-        style={{
-          borderColor: "var(--color-primary)",
-          background: "var(--color-primary-tint)",
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 10,
-          }}
-        >
-          <div>
-            <Typography.Text strong style={{ color: "var(--color-primary-hover)" }}>
-              {totalFiles === 0 ? "Chưa có dữ liệu trong project" : "Trạng thái dữ liệu hiện tại"}
-            </Typography.Text>
-            <div style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
-              {totalFiles === 0
-                ? "Tải lên file audio/video đầu tiên hoặc quét thư mục Drop-zone để chạy Silero VAD + Thinklabs STT v1."
-                : `${totalFiles} file (${formatDuration(stats?.files.total_duration_s ?? 0)}) · ${totalSegs} đoạn VAD · ${stats?.segments.with_asr_text ?? 0} đoạn có transcript ASR${failedTotal > 0 ? ` · ${failedTotal} job lỗi` : ""}.`}
-            </div>
-          </div>
-          <Space wrap size={8}>
-            <Button
-              type={totalFiles === 0 ? "primary" : "default"}
-              icon={isAdmin ? <FolderOpenOutlined /> : <AudioOutlined />}
-              onClick={() => navigate(isAdmin ? "/files" : "/queue")}
-            >
-              {isAdmin
-                ? totalFiles === 0
-                  ? "Upload file đầu tiên"
-                  : "Quản lý File & Pipeline"
-                : "Hàng đợi của tôi"}
-            </Button>
-            {latestReadyFile && (
-              <Button
-                type="primary"
-                icon={<AudioOutlined />}
-                onClick={() => navigate(`/editor/${latestReadyFile.id}`)}
-              >
-                Mở Editor ({latestReadyFile.name})
-              </Button>
-            )}
-          </Space>
-        </div>
-      </Card>
-
-      {/* 4 Real KPI Cards */}
+      {/* 4 Crisp KPI Cards */}
       <Row gutter={[12, 12]}>
         <Col xs={24} sm={12} xl={6}>
           <Card size="small" loading={statsQuery.isLoading} style={{ borderColor: "var(--color-border)" }}>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              Tổng file &amp; Thời lượng
+              Tổng file
             </Typography.Text>
-            <div className="mono" style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>
-              {totalFiles} file
+            <div className="mono" style={{ fontSize: 22, fontWeight: 700, marginTop: 2 }}>
+              {totalFiles}
             </div>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               {formatDuration(stats?.files.total_duration_s ?? 0)} · {stats?.files.audio_count ?? 0} audio,{" "}
@@ -195,10 +160,10 @@ export default function DashboardPage() {
         <Col xs={24} sm={12} xl={6}>
           <Card size="small" loading={statsQuery.isLoading} style={{ borderColor: "var(--color-border)" }}>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              Đoạn đã cắt (Silero VAD)
+              Đoạn thoại
             </Typography.Text>
-            <div className="mono" style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>
-              {totalSegs} đoạn
+            <div className="mono" style={{ fontSize: 22, fontWeight: 700, marginTop: 2 }}>
+              {totalSegs}
             </div>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               Thoại {formatDuration(stats?.segments.total_speech_s ?? 0)} · TB{" "}
@@ -209,57 +174,59 @@ export default function DashboardPage() {
         <Col xs={24} sm={12} xl={6}>
           <Card size="small" loading={statsQuery.isLoading} style={{ borderColor: "var(--color-border)" }}>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              Độ phủ &amp; Độ chính xác ASR
+              Độ phủ ASR
             </Typography.Text>
-            <div className="mono" style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>
-              {asrCoveragePct}% phủ ASR
+            <div className="mono" style={{ fontSize: 22, fontWeight: 700, marginTop: 2 }}>
+              {asrCoveragePct}%
             </div>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               {stats && stats.asr_eval.judged_count > 0
-                ? `Đúng ${stats.asr_eval.accuracy_pct ?? 0}% (${stats.asr_eval.correct_count}/${stats.asr_eval.judged_count} đoạn đã chấm)`
-                : "Chưa có đoạn nào được chấm Đúng/Sai"}
+                ? `Đúng ${stats.asr_eval.accuracy_pct ?? 0}% (${stats.asr_eval.correct_count}/${stats.asr_eval.judged_count})`
+                : "Chưa chấm Đúng/Sai"}
             </Typography.Text>
           </Card>
         </Col>
         <Col xs={24} sm={12} xl={6}>
           <Card size="small" loading={statsQuery.isLoading} style={{ borderColor: "var(--color-border)" }}>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              Tiến độ gán nhãn &amp; Phân loại
+              Tiến độ gán nhãn
             </Typography.Text>
-            <div className="mono" style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>
-              {stats?.segments.labeled_count ?? 0} / {totalSegs} ({labelPct}%)
+            <div className="mono" style={{ fontSize: 22, fontWeight: 700, marginTop: 2 }}>
+              {stats?.segments.labeled_count ?? 0}/{totalSegs} ({labelPct}%)
             </div>
-            <Space size={6} style={{ marginTop: 2 }}>
+            <Space size={4} style={{ marginTop: 2 }}>
               <Tag color="error" style={{ marginInlineEnd: 0, fontSize: 11 }}>
-                Đỏ: {stats?.segments.by_priority?.red ?? 0}
+                Đỏ {stats?.segments.by_priority?.red ?? 0}
               </Tag>
               <Tag color="warning" style={{ marginInlineEnd: 0, fontSize: 11 }}>
-                Vàng: {stats?.segments.by_priority?.yellow ?? 0}
+                Vàng {stats?.segments.by_priority?.yellow ?? 0}
               </Tag>
               <Tag color="success" style={{ marginInlineEnd: 0, fontSize: 11 }}>
-                Xanh: {stats?.segments.by_priority?.green ?? 0}
+                Xanh {stats?.segments.by_priority?.green ?? 0}
               </Tag>
             </Space>
           </Card>
         </Col>
       </Row>
 
-      {/* Real 6-Step Pipeline Board */}
+      {/* Pipeline Status Strip */}
       <Card
         size="small"
-        title={`Tiến độ Pipeline thực tế · ${totalFiles} file`}
+        title="Tiến độ Pipeline"
         extra={
-          <Button size="small" type="link" icon={<ArrowRightOutlined />} onClick={() => navigate("/files")}>
-            Xem chi tiết
-          </Button>
+          isAdmin ? (
+            <Button size="small" type="link" icon={<ArrowRightOutlined />} onClick={() => navigate("/files")}>
+              Chi tiết
+            </Button>
+          ) : null
         }
         style={{ borderColor: "var(--color-border)" }}
       >
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
-            gap: 10,
+            gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))",
+            gap: 8,
           }}
         >
           {(stats?.pipeline ?? []).map((step) => {
@@ -267,42 +234,35 @@ export default function DashboardPage() {
             const isErr = step.failed > 0;
             const isAllNotReady =
               totalFiles > 0 && step.not_ready > 0 && step.succeeded === 0 && step.failed === 0;
-            const borderColor = isErr
-              ? "var(--priority-red)"
-              : isAllNotReady
-                ? "#F59E0B"
-                : "var(--color-border)";
-            const bg = isErr
-              ? "var(--priority-red-bg)"
-              : isAllNotReady
-                ? "#FFFBEB"
-                : "var(--color-bg)";
+            const borderColor = isErr ? "var(--priority-red)" : "var(--color-border)";
+            const bg = isErr ? "var(--priority-red-bg)" : isAllNotReady ? "#F8FAFC" : "var(--color-bg)";
 
             return (
               <button
                 key={step.step}
                 type="button"
-                onClick={() => navigate("/files")}
+                onClick={() => navigate(isAdmin ? "/files" : "/queue")}
                 style={{
-                  padding: "10px 12px",
+                  padding: "10px 10px",
                   borderRadius: "var(--radius-md)",
                   border: `1px solid ${borderColor}`,
                   background: bg,
                   textAlign: "center",
                   cursor: "pointer",
+                  opacity: isAllNotReady ? 0.72 : 1,
                 }}
               >
                 <div style={{ fontWeight: 600, fontSize: 13 }}>{meta.name}</div>
-                <div className="mono" style={{ fontSize: 12, marginTop: 4, fontWeight: 600 }}>
+                <div className="mono" style={{ fontSize: 12, marginTop: 3, fontWeight: 600 }}>
                   {isAllNotReady
-                    ? "Not ready"
-                    : `${step.succeeded}/${totalFiles}${step.skipped > 0 ? ` (+${step.skipped} bỏ qua)` : ""}`}
+                    ? "Chưa bật"
+                    : `${step.succeeded}/${totalFiles}${step.skipped > 0 ? ` (+${step.skipped})` : ""}`}
                 </div>
                 <div style={{ fontSize: 11, color: "var(--color-text-muted)", marginTop: 2 }}>
                   {step.failed > 0
                     ? `${step.failed} lỗi`
                     : step.running + step.queued > 0
-                      ? `${step.running} đang chạy · ${step.queued} chờ`
+                      ? `${step.running} chạy · ${step.queued} chờ`
                       : step.avg_duration_ms !== null && step.avg_duration_ms !== undefined
                         ? `TB ${formatMs(step.avg_duration_ms)}`
                         : meta.hint}
@@ -313,10 +273,10 @@ export default function DashboardPage() {
         </div>
         {failedTotal > 0 && (
           <Alert
-            style={{ marginTop: 12 }}
+            style={{ marginTop: 10 }}
             type="error"
             showIcon
-            message={`Có ${failedTotal} job đang báo lỗi. Bấm vào ô Pipeline ở trên để mở màn File & Pipeline và chạy lại.`}
+            message={`${failedTotal} bước pipeline đang lỗi.`}
           />
         )}
       </Card>

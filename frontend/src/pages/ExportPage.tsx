@@ -69,97 +69,69 @@ export default function ExportPage() {
 
   return (
     <Space direction="vertical" size={16} style={{ width: "100%" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-        <div>
-          <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>QA &amp; Export Dataset</h1>
-          <Typography.Text type="secondary">
-            Xuất 1 gói chuẩn duy nhất dùng chung cho ASR, TTS, Diarization và LLM (project {PROJECT_ID})
-          </Typography.Text>
-        </div>
-        <Button
-          icon={<ReloadOutlined />}
-          onClick={() => {
-            statsQuery.refetch();
-            exportsQuery.refetch();
-          }}
-        >
-          Làm mới
-        </Button>
+      <div className="page-bar">
+        <Typography.Text type="secondary">
+          Gói ZIP chuẩn gồm CSV, JSONL, RTTM/UEM &amp; manifest · tự loại PII
+        </Typography.Text>
+        <Space size={8}>
+          <Button
+            icon={<ReloadOutlined />}
+            onClick={() => {
+              statsQuery.refetch();
+              exportsQuery.refetch();
+            }}
+          >
+            Làm mới
+          </Button>
+          <Button
+            type="primary"
+            icon={<DownloadOutlined />}
+            loading={createExportMutation.isPending}
+            onClick={() => createExportMutation.mutate()}
+          >
+            Xuất Dataset (ZIP)
+          </Button>
+        </Space>
       </div>
 
       {statsQuery.isError && (
         <Alert type="error" showIcon message={(statsQuery.error as Error).message} />
       )}
 
-      <Card size="small" title="Xuất Dataset chuẩn" style={{ borderColor: "var(--color-border)" }}>
-        <Space direction="vertical" size={14} style={{ width: "100%" }}>
-          <Row gutter={[12, 12]}>
-            <Col xs={12} sm={6}>
-              <Card size="small" style={{ background: "#F8FAFC", borderColor: "var(--color-border)" }}>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  Tổng file
-                </Typography.Text>
-                <div className="mono" style={{ fontSize: 20, fontWeight: 700, marginTop: 2 }}>
-                  {stats?.files.total ?? 0}
-                </div>
-              </Card>
-            </Col>
-            <Col xs={12} sm={6}>
-              <Card size="small" style={{ background: "#F8FAFC", borderColor: "var(--color-border)" }}>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  Đoạn sẵn sàng xuất
-                </Typography.Text>
-                <div className="mono" style={{ fontSize: 20, fontWeight: 700, marginTop: 2 }}>
-                  {stats?.segments.labeled_count ?? 0}
-                </div>
-              </Card>
-            </Col>
-            <Col xs={12} sm={6}>
-              <Card size="small" style={{ background: "#F8FAFC", borderColor: "var(--color-border)" }}>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  Tổng thời lượng
-                </Typography.Text>
-                <div className="mono" style={{ fontSize: 20, fontWeight: 700, marginTop: 2 }}>
-                  {formatDuration(stats?.files.total_duration_s ?? 0)}
-                </div>
-              </Card>
-            </Col>
-            <Col xs={12} sm={6}>
-              <Card size="small" style={{ background: "#F8FAFC", borderColor: "var(--color-border)" }}>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  Số speaker
-                </Typography.Text>
-                <div className="mono" style={{ fontSize: 20, fontWeight: 700, marginTop: 2 }}>
-                  {stats?.speakers_count ?? 0}
-                </div>
-              </Card>
-            </Col>
-          </Row>
-
-          <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-            Gói ZIP gồm{" "}
-            <code className="mono">dataset.csv</code>,{" "}
-            <code className="mono">dataset.jsonl</code>,{" "}
-            <code className="mono">diarization.rttm</code>,{" "}
-            <code className="mono">evaluation.uem</code> và{" "}
-            <code className="mono">manifest.json</code>. Tự động xuất toàn bộ đoạn đã chấm &amp; đã nộp,
-            loại PII (&ldquo;thông tin cá nhân&rdquo;), chỉ lưu{" "}
-            <code className="mono">start/end</code> (không nhân đôi file WAV, không chia split).
-          </Typography.Text>
-
-          <div>
-            <Button
-              type="primary"
-              size="large"
-              icon={<DownloadOutlined />}
-              loading={createExportMutation.isPending}
-              onClick={() => createExportMutation.mutate()}
-            >
-              Xuất Dataset chuẩn (ZIP)
-            </Button>
-          </div>
-        </Space>
-      </Card>
+      <Row gutter={[12, 12]}>
+        <Col xs={12} sm={6}>
+          <Card size="small" style={{ borderColor: "var(--color-border)" }}>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>Tổng file</Typography.Text>
+            <div className="mono" style={{ fontSize: 22, fontWeight: 700, marginTop: 2 }}>
+              {stats?.files.total ?? 0}
+            </div>
+          </Card>
+        </Col>
+        <Col xs={12} sm={6}>
+          <Card size="small" style={{ borderColor: "var(--color-border)" }}>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>Đoạn sẵn sàng</Typography.Text>
+            <div className="mono" style={{ fontSize: 22, fontWeight: 700, marginTop: 2 }}>
+              {stats?.segments.labeled_count ?? 0}
+            </div>
+          </Card>
+        </Col>
+        <Col xs={12} sm={6}>
+          <Card size="small" style={{ borderColor: "var(--color-border)" }}>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>Tổng thời lượng</Typography.Text>
+            <div className="mono" style={{ fontSize: 22, fontWeight: 700, marginTop: 2 }}>
+              {formatDuration(stats?.files.total_duration_s ?? 0)}
+            </div>
+          </Card>
+        </Col>
+        <Col xs={12} sm={6}>
+          <Card size="small" style={{ borderColor: "var(--color-border)" }}>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>Số speaker</Typography.Text>
+            <div className="mono" style={{ fontSize: 22, fontWeight: 700, marginTop: 2 }}>
+              {stats?.speakers_count ?? 0}
+            </div>
+          </Card>
+        </Col>
+      </Row>
 
       <Card
         size="small"

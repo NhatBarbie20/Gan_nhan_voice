@@ -89,20 +89,14 @@ export default function GuidePage() {
   return (
     <Space direction="vertical" size={20} style={{ width: "100%", maxWidth: 1180 }}>
       {/* Hero header */}
-      <Card
-        style={{
-          borderColor: "var(--color-primary)",
-          background: "linear-gradient(135deg, #ECFEFF 0%, #FFFFFF 100%)",
-        }}
-      >
+      <Card size="small" style={{ borderColor: "var(--color-border)" }}>
         <Space direction="vertical" size={12} style={{ width: "100%" }}>
           <div>
-            <h1 style={{ fontSize: 22, fontWeight: 700, margin: 0 }}>
-              Trung tâm hướng dẫn sử dụng VoiceLabel Studio
+            <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>
+              Hướng dẫn sử dụng
             </h1>
             <Typography.Text type="secondary">
-              Tra cứu nhanh quy trình theo vai trò, cách dùng từng màn hình, quy tắc nghiệp vụ v3 và
-              bảng phím tắt an toàn trên Windows.
+              Quy trình theo vai trò, cách dùng từng màn hình, quy tắc nghiệp vụ và phím tắt.
             </Typography.Text>
           </div>
 

@@ -13,8 +13,12 @@ export const voiceLabelTheme: ThemeConfig = {
     colorText: "#0F172A",
     colorTextSecondary: "#475569",
     borderRadius: 8,
+    borderRadiusSM: 6,
     fontFamily: '"Noto Sans", "Segoe UI", system-ui, -apple-system, sans-serif',
-    fontSize: 13,
+    fontSize: 14,
+    controlHeight: 32,
+    controlHeightSM: 26,
+    controlHeightLG: 38,
   },
   components: {
     Layout: {
@@ -26,11 +30,19 @@ export const voiceLabelTheme: ThemeConfig = {
       itemSelectedBg: "#ECFEFF",
       itemSelectedColor: "#0E7490",
     },
+    Button: {
+      fontWeight: 500,
+      primaryShadow: "none",
+      defaultShadow: "none",
+      dangerShadow: "none",
+    },
     Card: {
       paddingLG: 16,
+      headerFontSizeSM: 14,
     },
     Table: {
       headerBg: "#F8FAFC",
+      cellPaddingBlockSM: 8,
     },
   },
 };

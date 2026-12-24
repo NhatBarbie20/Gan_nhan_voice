@@ -4,15 +4,11 @@ import {
   DeleteOutlined,
   FolderOpenOutlined,
   LeftOutlined,
-  MergeCellsOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
-  PlusOutlined,
-  QuestionCircleOutlined,
   ReloadOutlined,
   RightOutlined,
   SaveOutlined,
-  ScissorOutlined,
   SendOutlined,
   StepBackwardOutlined,
 } from "@ant-design/icons";
@@ -116,7 +112,7 @@ export default function EditorPage() {
   const { audioId: routeAudioId } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { activeProjectId: PROJECT_ID, notify, setHelpOpen } = useRolePreview();
+  const { activeProjectId: PROJECT_ID, notify } = useRolePreview();
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const [filter, setFilter] = useState<SegmentFilter>("all");
@@ -607,7 +603,6 @@ export default function EditorPage() {
 
         <Space wrap size={8}>
           <Button
-            size="small"
             icon={<ReloadOutlined />}
             onClick={() => invalidateAll()}
             loading={segmentsQuery.isFetching}
@@ -615,57 +610,50 @@ export default function EditorPage() {
             Tải lại
           </Button>
           <Button
-            size="small"
             icon={<LeftOutlined />}
             disabled={!current || currentIdx === 0}
             onClick={() => current && selectSegment(segments[currentIdx - 1])}
             aria-label="Đoạn trước"
           />
           <Button
-            size="small"
             icon={<RightOutlined />}
             disabled={!current || currentIdx >= segments.length - 1}
             onClick={() => current && selectSegment(segments[currentIdx + 1])}
             aria-label="Đoạn sau"
           />
-          <Button size="small" icon={<QuestionCircleOutlined />} onClick={() => setHelpOpen(true)}>
-            Phím tắt
-          </Button>
           <Button
-            size="small"
             icon={<SaveOutlined />}
             disabled={!current}
             loading={saveTranscriptMutation.isPending}
             onClick={handleSaveDraft}
           >
-            Lưu bản sửa
+            Lưu
           </Button>
           <Button
             type="primary"
-            size="small"
             icon={<SendOutlined />}
             disabled={segments.length === 0}
             loading={submitMutation.isPending}
             onClick={() => submitMutation.mutate()}
           >
-            Nộp file ({counts.pending > 0 ? `còn ${counts.pending}` : "sẵn sàng"})
+            Nộp file{counts.pending > 0 ? ` (${counts.pending})` : ""}
           </Button>
         </Space>
       </div>
 
-      {/* Real waveform peaks card */}
-      <Card size="small" style={{ borderColor: "var(--color-border)" }}>
+      {/* Real waveform peaks card (ultra-slim; controls unified in center card) */}
+      <Card size="small" style={{ borderColor: "var(--color-border)" }} styles={{ body: { padding: 10 } }}>
         <div
-          aria-label="Waveform thực từ peaks.json"
+          aria-label="Waveform"
           style={{
             position: "relative",
-            height: 68,
+            height: 60,
             display: "flex",
             alignItems: "center",
             gap: 2,
-            padding: "8px 10px",
+            padding: "6px 10px",
             background: "#F8FAFC",
-            borderRadius: "var(--radius-md)",
+            borderRadius: "var(--radius-sm)",
             border: "1px solid var(--color-border)",
             cursor: "pointer",
             overflow: "hidden",
@@ -727,67 +715,9 @@ export default function EditorPage() {
             ))
           ) : (
             <Typography.Text type="secondary" style={{ fontSize: 12, margin: "0 auto" }}>
-              {peaksQuery.isLoading ? "Đang tải waveform peaks.json..." : "Chưa có dữ liệu peaks.json."}
+              {peaksQuery.isLoading ? "Đang tải waveform..." : "Chưa có waveform."}
             </Typography.Text>
           )}
-        </div>
-
-        <div className="editor-toolbar" style={{ marginTop: 8 }}>
-          <Tooltip title="Phát / Dừng đoạn đang chọn (Ctrl+Space)">
-            <Button
-              size="small"
-              type={isPlaying ? "primary" : "default"}
-              icon={isPlaying ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
-              disabled={!current || !mediaQuery.data?.audio_url}
-              onClick={togglePlay}
-            >
-              {isPlaying ? "Dừng" : "Phát"}
-            </Button>
-          </Tooltip>
-          <span className="mono" style={{ fontSize: 12, padding: "0 4px" }}>
-            {formatClock(currentTimeSec)} / {formatClock(totalDurS)}
-          </span>
-          <Select
-            size="small"
-            aria-label="Tốc độ phát"
-            value={speed}
-            onChange={setSpeed}
-            style={{ width: 80 }}
-            options={[0.5, 0.75, 1.0, 1.25, 1.5, 2.0].map((v) => ({
-              value: v,
-              label: `${String(v).replace(".", ",")}×`,
-            }))}
-          />
-          <span role="separator" aria-orientation="vertical" className="toolbar-sep" />
-          <Tooltip title="Chưa triển khai ở giai đoạn hiện tại (sắp có)">
-            <Button size="small" icon={<ScissorOutlined />} disabled>
-              Tách
-            </Button>
-          </Tooltip>
-          <Tooltip title="Chưa triển khai ở giai đoạn hiện tại (sắp có)">
-            <Button size="small" icon={<MergeCellsOutlined />} disabled>
-              Ghép
-            </Button>
-          </Tooltip>
-          <Tooltip title="Chưa triển khai ở giai đoạn hiện tại (sắp có)">
-            <Button size="small" icon={<PlusOutlined />} disabled>
-              Tạo mới
-            </Button>
-          </Tooltip>
-          <Tooltip title="Loại bỏ đoạn không phải tiếng nói (Ctrl+Delete)">
-            <Button
-              size="small"
-              danger
-              icon={<DeleteOutlined />}
-              disabled={!current}
-              onClick={handleDiscard}
-            >
-              Loại bỏ
-            </Button>
-          </Tooltip>
-          <Typography.Text type="secondary" style={{ fontSize: 11, marginLeft: "auto" }}>
-            <kbd className="kbd-key">Ctrl+Space</kbd> phát · <kbd className="kbd-key">Ctrl+[ / ]</kbd> ±2s
-          </Typography.Text>
         </div>
       </Card>
 
@@ -915,19 +845,38 @@ export default function EditorPage() {
                     <Button size="small" disabled={!mediaQuery.data?.audio_url} onClick={() => seekRelative(2)}>
                       +2s
                     </Button>
+                    <Select
+                      size="small"
+                      aria-label="Tốc độ phát"
+                      value={speed}
+                      onChange={setSpeed}
+                      style={{ width: 72 }}
+                      options={[0.5, 0.75, 1.0, 1.25, 1.5, 2.0].map((v) => ({
+                        value: v,
+                        label: `${String(v).replace(".", ",")}×`,
+                      }))}
+                    />
                     <span className="mono" style={{ fontSize: 12, color: "var(--color-text-muted)", marginLeft: "auto" }}>
-                      {formatClock(currentTimeSec)} / {formatClock(current.end_ms / 1000)}
-                      {" · "}
-                      <Tag style={{ marginInlineEnd: 0, fontSize: 11 }}>
-                        {formatClock(current.start_ms / 1000)}–{formatClock(current.end_ms / 1000)}
-                      </Tag>
+                      {formatClock(currentTimeSec)} / {formatClock(totalDurS)}
                     </span>
+                    <Tooltip title="Loại bỏ đoạn không phải tiếng nói (Ctrl+Delete)">
+                      <Button
+                        size="small"
+                        danger
+                        type="text"
+                        icon={<DeleteOutlined />}
+                        onClick={handleDiscard}
+                        aria-label="Loại bỏ đoạn"
+                      >
+                        Loại bỏ
+                      </Button>
+                    </Tooltip>
                   </div>
 
                   <div>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
                       <Typography.Text strong style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
-                        Máy nghe (Thinklabs STT v1 · gốc bất biến)
+                        Bản ASR gốc
                       </Typography.Text>
                       <Space size={6} wrap>
                         {liveDiff.hasChanges && (
@@ -952,11 +901,8 @@ export default function EditorPage() {
                             </Tag>
                           </>
                         )}
-                        {current.model_version && (
-                          <Tag style={{ fontSize: 11, marginInlineEnd: 0 }}>{current.model_version}</Tag>
-                        )}
-                        <Tag color={current.priority === "red" ? "error" : current.priority === "yellow" ? "warning" : "success"}>
-                          Ưu tiên {PRIORITY_TEXT[current.priority] ?? current.priority}
+                        <Tag color={current.priority === "red" ? "error" : current.priority === "yellow" ? "warning" : "success"} style={{ marginInlineEnd: 0 }}>
+                          {PRIORITY_TEXT[current.priority] ?? current.priority}
                         </Tag>
                       </Space>
                     </div>
@@ -1006,54 +952,47 @@ export default function EditorPage() {
                         </span>
                       ) : (
                         <Typography.Text type="secondary">
-                          (Chưa có transcript ASR — kiểm tra VOICE_API_KEY hoặc chạy lại bước ASR)
+                          Chưa có transcript ASR
                         </Typography.Text>
                       )}
                     </div>
-                    {current.asr_text && (
+                    {liveDiff.hasChanges && (
                       <Typography.Text type="secondary" style={{ fontSize: 11, display: "block", marginTop: 4 }}>
-                        Chú thích so sánh trực tiếp:{" "}
-                        <span style={{ color: "var(--diff-add-text)", fontWeight: 600 }}>Xanh = Thêm</span>
+                        <span style={{ color: "var(--diff-add-text)", fontWeight: 600 }}>Xanh thêm</span>
                         {" · "}
-                        <span style={{ color: "var(--diff-sub-text)", fontWeight: 600 }}>Vàng = Sửa</span>
+                        <span style={{ color: "var(--diff-sub-text)", fontWeight: 600 }}>Vàng sửa</span>
                         {" · "}
-                        <span style={{ color: "var(--diff-del-text)", fontWeight: 600 }}>Đỏ = Xóa</span>
-                        {" (dữ liệu ASR gốc trong DB không đổi)"}
+                        <span style={{ color: "var(--diff-del-text)", fontWeight: 600 }}>Đỏ xóa</span>
                       </Typography.Text>
                     )}
                   </div>
 
-                  <div>
-                    <Space size={6}>
+                  {current.llm_text && (
+                    <div>
                       <Typography.Text strong style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
-                        Gợi ý LLM (dấu câu / viết hoa)
+                        Gợi ý LLM
                       </Typography.Text>
-                      {!current.llm_text && <Tag color="warning">Not ready</Tag>}
-                    </Space>
-                    <div
-                      style={{
-                        marginTop: 4,
-                        padding: "8px 12px",
-                        borderRadius: "var(--radius-sm)",
-                        background: "#FFFFFF",
-                        border: "1px solid var(--color-border)",
-                        fontSize: 13,
-                      }}
-                    >
-                      {current.llm_text || (
-                        <Typography.Text type="secondary">
-                          Chưa tích hợp endpoint LLM hậu xử lý (không chạy mockup).
-                        </Typography.Text>
-                      )}
+                      <div
+                        style={{
+                          marginTop: 4,
+                          padding: "8px 12px",
+                          borderRadius: "var(--radius-sm)",
+                          background: "#FFFFFF",
+                          border: "1px solid var(--color-border)",
+                          fontSize: 13,
+                        }}
+                      >
+                        {current.llm_text}
+                      </div>
                     </div>
-                  </div>
+                  )}
 
                   <div>
                     <label
                       htmlFor="final-transcript-input"
                       style={{ fontSize: 12, fontWeight: 700, color: "var(--color-text)" }}
                     >
-                      Bản cuối (sửa trực tiếp tại đây)
+                      Bản chỉnh sửa
                     </label>
                     <Input.TextArea
                       id="final-transcript-input"
@@ -1064,39 +1003,38 @@ export default function EditorPage() {
                     />
                   </div>
 
-                  <details className="disclosure-box">
-                    <summary>Xem dạng đọc chuẩn hóa (dùng tính WER / TTS)</summary>
-                    <div className="disclosure-body">
-                      {current.text_spoken || "(Chưa có dữ liệu chuẩn hóa)"}
-                    </div>
-                  </details>
-
                   <Space wrap size={10}>
-                    <Button
-                      type="default"
-                      size="large"
-                      icon={<CheckOutlined />}
-                      loading={verdictMutation.isPending}
-                      onClick={handleCorrect}
-                      style={{ borderColor: "var(--priority-green)", color: "#15803D", fontWeight: 600 }}
-                    >
-                      Đúng <kbd className="kbd-key" style={{ marginLeft: 4 }}>Ctrl+Shift+Enter</kbd>
-                    </Button>
-                    <Button
-                      danger
-                      type="primary"
-                      size="large"
-                      icon={<CloseOutlined />}
-                      loading={verdictMutation.isPending}
-                      onClick={handleIncorrect}
-                    >
-                      Sai – đã sửa <kbd className="kbd-key" style={{ marginLeft: 4, color: "#0f172a" }}>Ctrl+Enter</kbd>
-                    </Button>
+                    <Tooltip title="Bản ASR không sai từ nào (Ctrl+Shift+Enter)">
+                      <Button
+                        type="default"
+                        className="editor-verdict-btn"
+                        icon={<CheckOutlined />}
+                        loading={verdictMutation.isPending}
+                        onClick={handleCorrect}
+                        style={{ borderColor: "var(--priority-green)", color: "#15803D" }}
+                      >
+                        Đúng
+                        <span className="kbd-hint">Ctrl+Shift+↵</span>
+                      </Button>
+                    </Tooltip>
+                    <Tooltip title="Lưu bản chỉnh sửa và chấm ASR sai (Ctrl+Enter)">
+                      <Button
+                        danger
+                        type="primary"
+                        className="editor-verdict-btn"
+                        icon={<CloseOutlined />}
+                        loading={verdictMutation.isPending}
+                        onClick={handleIncorrect}
+                      >
+                        Sai – đã sửa
+                        <span className="kbd-hint" style={{ opacity: 0.85 }}>Ctrl+↵</span>
+                      </Button>
+                    </Tooltip>
                   </Space>
 
                   <div>
-                    <div style={{ fontSize: 12, color: "var(--color-text-muted)", marginBottom: 6 }}>
-                      Chọn loại lỗi nếu ASR sai (thống kê thật trên Dashboard):
+                    <div style={{ fontSize: 12, fontWeight: 600, color: "var(--color-text-muted)", marginBottom: 6 }}>
+                      Loại lỗi ASR
                     </div>
                     <Space wrap size={6}>
                       {ERROR_TYPE_OPTIONS.map((err) => {
@@ -1218,7 +1156,7 @@ export default function EditorPage() {
                     }}
                   >
                     <div className="mono" style={{ color: "var(--color-text-muted)", marginBottom: 6 }}>
-                      VAD: {formatClock(current.vad_start_ms / 1000)}–{formatClock(current.vad_end_ms / 1000)} · v{current.version}
+                      {formatClock(current.start_ms / 1000)}–{formatClock(current.end_ms / 1000)} · v{current.version}
                       {typeof current.audio_metrics?.snr_db === "number" && (
                         <>
                           <br />
@@ -1228,9 +1166,23 @@ export default function EditorPage() {
                             : ""}
                         </>
                       )}
+                      {current.model_version && (
+                        <>
+                          <br />
+                          {current.model_version}
+                        </>
+                      )}
                     </div>
+                    {current.text_spoken && (
+                      <details className="disclosure-box" style={{ marginBottom: 8 }}>
+                        <summary style={{ fontSize: 12 }}>Dạng đọc chuẩn hóa</summary>
+                        <div className="disclosure-body" style={{ fontSize: 12 }}>
+                          {current.text_spoken}
+                        </div>
+                      </details>
+                    )}
                     <Link to="/guide#rules" style={{ fontWeight: 600 }}>
-                      Xem quy tắc Đỏ/Vàng/Xanh &amp; nút Đúng →
+                      Quy tắc Đúng/Sai →
                     </Link>
                   </div>
                 </Space>

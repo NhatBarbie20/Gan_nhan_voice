@@ -1,6 +1,6 @@
 import { AudioOutlined, FolderOpenOutlined, ReloadOutlined } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, Card, Empty, Space, Table, Tabs, Tag, Typography } from "antd";
+import { Alert, Button, Card, Empty, Space, Table, Tabs, Tag } from "antd";
 import { useNavigate } from "react-router-dom";
 
 import { apiFetch } from "../api/client";
@@ -40,27 +40,21 @@ export default function QueuePage() {
 
   return (
     <Space direction="vertical" size={16} style={{ width: "100%" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-        <div>
-          <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>Hàng đợi của tôi</h1>
-          <Typography.Text type="secondary">
-            Danh sách file được giao cho bạn trong project {activeProjectId} và lịch sử thao tác cá nhân
-          </Typography.Text>
-        </div>
-        <Space>
-          <Tag color="cyan">{todoFiles.length} đang chờ</Tag>
-          <Tag color="success">{doneFiles.length} đã nộp</Tag>
-          <Button
-            icon={<ReloadOutlined />}
-            onClick={() => {
-              queueQuery.refetch();
-              historyQuery.refetch();
-            }}
-            loading={queueQuery.isFetching || historyQuery.isFetching}
-          >
-            Làm mới
-          </Button>
+      <div className="page-bar">
+        <Space size={6}>
+          <Tag color="cyan" style={{ marginInlineEnd: 0 }}>{todoFiles.length} đang chờ</Tag>
+          <Tag color="success" style={{ marginInlineEnd: 0 }}>{doneFiles.length} đã nộp</Tag>
         </Space>
+        <Button
+          icon={<ReloadOutlined />}
+          onClick={() => {
+            queueQuery.refetch();
+            historyQuery.refetch();
+          }}
+          loading={queueQuery.isFetching || historyQuery.isFetching}
+        >
+          Làm mới
+        </Button>
       </div>
 
       {queueQuery.isError && (

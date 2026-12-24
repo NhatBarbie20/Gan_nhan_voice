@@ -20,6 +20,7 @@ import {
   Table,
   Tabs,
   Tag,
+  Tooltip,
   Typography,
 } from "antd";
 import { useState } from "react";
@@ -34,9 +35,18 @@ type AuditLogEntry = components["schemas"]["AuditLogEntry"];
 
 const MODEL_STATUS_TAG: Record<string, { label: string; color: string }> = {
   ready: { label: "Sẵn sàng", color: "success" },
-  not_ready: { label: "Not ready", color: "warning" },
+  not_ready: { label: "Chưa bật", color: "default" },
   missing: { label: "Thiếu", color: "error" },
 };
+
+function formatAuditSummary(payload: Record<string, unknown> | null | undefined): string {
+  if (!payload) return "—";
+  const entries = Object.entries(payload).filter(([, v]) => v !== null && v !== undefined);
+  if (entries.length === 0) return "—";
+  return entries
+    .map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : String(v)}`)
+    .join(" · ");
+}
 
 export default function AdminConsolePage() {
   const { activeProjectId, user: currentUser, notify } = useAuth();
@@ -140,13 +150,10 @@ export default function AdminConsolePage() {
 
   return (
     <Space direction="vertical" size={16} style={{ width: "100%" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-        <div>
-          <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>Quản trị hệ thống</h1>
-          <Typography.Text type="secondary">
-            Quản lý tài khoản, trạng thái model/engine và Audit log project {activeProjectId}
-          </Typography.Text>
-        </div>
+      <div className="page-bar">
+        <Typography.Text type="secondary">
+          Project: <strong>{activeProjectId}</strong>
+        </Typography.Text>
         <Button icon={<ReloadOutlined />} onClick={refreshAll}>
           Làm mới
         </Button>
@@ -354,13 +361,16 @@ export default function AdminConsolePage() {
                         render: (v: string) => <span className="mono" style={{ fontSize: 11 }}>{v.slice(0, 12)}</span>,
                       },
                       {
-                        title: "Dữ liệu",
+                        title: "Chi tiết",
                         key: "payload",
-                        render: (_, row) => (
-                          <span className="mono" style={{ fontSize: 11 }}>
-                            {JSON.stringify(row.after ?? row.before ?? {})}
-                          </span>
-                        ),
+                        render: (_, row) => {
+                          const summary = formatAuditSummary(row.after ?? row.before);
+                          return (
+                            <Tooltip title={summary}>
+                              <span className="audit-kv">{summary}</span>
+                            </Tooltip>
+                          );
+                        },
                       },
                       {
                         title: "Thời gian",

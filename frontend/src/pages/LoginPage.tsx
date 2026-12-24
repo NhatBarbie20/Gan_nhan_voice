@@ -53,7 +53,7 @@ export default function LoginPage() {
           </Typography.Title>
         </Space>
         <Typography.Paragraph type="secondary" style={{ marginBottom: 20 }}>
-          Hệ thống gán nhãn dữ liệu giọng nói nội bộ (on-premise). Vui lòng đăng nhập để tiếp tục.
+          Đăng nhập để tiếp tục
         </Typography.Paragraph>
 
         {errorMsg && (

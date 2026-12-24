@@ -18,8 +18,8 @@ import {
   Space,
   Switch,
   Table,
+  Tabs,
   Tag,
-  Typography,
 } from "antd";
 import { useEffect, useState } from "react";
 
@@ -53,7 +53,12 @@ export default function ProjectsPage() {
   const [diarEnabled, setDiarEnabled] = useState(false);
 
   const [createProjOpen, setCreateProjOpen] = useState(false);
-  const [projForm] = Form.useForm<{ name: string; id?: string; description?: string; purposes: string[] }>();
+  const [projForm] = Form.useForm<{
+    name: string;
+    id?: string;
+    description?: string;
+    purposes: string[];
+  }>();
 
   const [selectedUserId, setSelectedUserId] = useState<string | undefined>(undefined);
   const [selectedRole, setSelectedRole] = useState<"annotator" | "reviewer" | "admin">("annotator");
@@ -135,9 +140,9 @@ export default function ProjectsPage() {
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["projects"] });
-      notify("success", "Đã lưu cài đặt project vào DB. Ngưỡng VAD mới sẽ áp dụng cho lần chạy tiếp theo.");
+      notify("success", "Đã lưu cài đặt project.");
     },
-    onError: (err: Error) => notify("error", `Không thể lưu cài đặt: ${err.message}`),
+    onError: (err: Error) => notify("error", err.message),
   });
 
   const createProjectMutation = useMutation({
@@ -155,11 +160,11 @@ export default function ProjectsPage() {
       await queryClient.invalidateQueries({ queryKey: ["projects"] });
       await refreshMe();
       setActiveProjectId(created.id);
-      notify("success", `Đã tạo project "${created.name}" (${created.id}).`);
+      notify("success", `Đã tạo project "${created.name}".`);
       setCreateProjOpen(false);
       projForm.resetFields();
     },
-    onError: (err: Error) => notify("error", `Không thể tạo project: ${err.message}`),
+    onError: (err: Error) => notify("error", err.message),
   });
 
   const addMemberMutation = useMutation({
@@ -170,10 +175,13 @@ export default function ProjectsPage() {
       }),
     onSuccess: (m) => {
       queryClient.invalidateQueries({ queryKey: ["project-members", activeProjectId] });
-      notify("success", `Đã gán vai trò ${ROLE_LABELS[m.role as keyof typeof ROLE_LABELS] ?? m.role} cho ${m.email}.`);
+      notify(
+        "success",
+        `Đã gán ${ROLE_LABELS[m.role as keyof typeof ROLE_LABELS] ?? m.role} cho ${m.email}.`,
+      );
       setSelectedUserId(undefined);
     },
-    onError: (err: Error) => notify("error", `Không thể cập nhật thành viên: ${err.message}`),
+    onError: (err: Error) => notify("error", err.message),
   });
 
   const removeMemberMutation = useMutation({
@@ -183,9 +191,9 @@ export default function ProjectsPage() {
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["project-members", activeProjectId] });
-      notify("success", "Đã gỡ thành viên khỏi project.");
+      notify("success", "Đã gỡ thành viên.");
     },
-    onError: (err: Error) => notify("error", `Không thể gỡ thành viên: ${err.message}`),
+    onError: (err: Error) => notify("error", err.message),
   });
 
   const roleList =
@@ -196,292 +204,272 @@ export default function ProjectsPage() {
     [...SEGMENT_TAG_OPTIONS];
 
   return (
-    <Space direction="vertical" size={16} style={{ width: "100%" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-        <div>
-          <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>
-            Project &amp; Thành viên · {project?.name ?? activeProjectId}
-          </h1>
-          <Typography.Text type="secondary">
-            Quản lý thành viên phân quyền theo project và ngưỡng cắt đoạn Silero VAD
-          </Typography.Text>
-        </div>
-        <Space>
-          <Button icon={<PlusOutlined />} onClick={() => setCreateProjOpen(true)}>
-            Tạo project
-          </Button>
-          <Button
-            type="primary"
-            icon={<SaveOutlined />}
-            loading={saveMutation.isPending}
-            disabled={!project}
-            onClick={() => saveMutation.mutate()}
-          >
-            Lưu thay đổi
-          </Button>
-        </Space>
+    <Space direction="vertical" size={14} style={{ width: "100%" }}>
+      <div className="page-bar">
+        <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>
+          {project?.name ?? activeProjectId}
+        </h1>
+        <Button icon={<PlusOutlined />} onClick={() => setCreateProjOpen(true)}>
+          Tạo project
+        </Button>
       </div>
 
       {projectsQuery.isError && (
         <Alert type="error" showIcon message={(projectsQuery.error as Error).message} />
       )}
 
-      {/* Members Card */}
-      <Card
-        size="small"
-        title={`Thành viên project ${activeProjectId} (${membersQuery.data?.length ?? 0})`}
-        style={{ borderColor: "var(--color-border)" }}
-      >
-        <Space direction="vertical" size={12} style={{ width: "100%" }}>
-          <Space wrap>
-            <Select
-              placeholder="Chọn tài khoản để thêm / đổi vai trò"
-              style={{ minWidth: 280 }}
-              value={selectedUserId}
-              onChange={setSelectedUserId}
-              showSearch
-              optionFilterProp="label"
-              options={(usersQuery.data ?? [])
-                .filter((u) => u.active)
-                .map((u) => ({
-                  value: u.id,
-                  label: `${u.full_name || u.email} (${u.email})`,
-                }))}
-            />
-            <Select
-              value={selectedRole}
-              onChange={setSelectedRole}
-              style={{ width: 160 }}
-              options={[
-                { value: "annotator", label: "Annotator" },
-                { value: "reviewer", label: "Reviewer" },
-                ...(isSuperAdmin ? [{ value: "admin", label: "Admin project" }] : []),
-              ]}
-            />
-            <Button
-              type="primary"
-              icon={<UserAddOutlined />}
-              disabled={!selectedUserId}
-              loading={addMemberMutation.isPending}
-              onClick={() => {
-                if (!selectedUserId) return;
-                addMemberMutation.mutate({ user_id: selectedUserId, role: selectedRole });
-              }}
-            >
-              Thêm / Cập nhật
-            </Button>
-          </Space>
-
-          <Table
-            size="small"
-            loading={membersQuery.isLoading}
-            rowKey="user_id"
-            pagination={false}
-            dataSource={membersQuery.data ?? []}
-            locale={{ emptyText: "Chưa có thành viên nào trong project này (Super admin luôn có toàn quyền)." }}
-            columns={[
-              {
-                title: "Thành viên",
-                key: "member",
-                render: (_, row) => (
-                  <div>
-                    <div style={{ fontWeight: 500 }}>{row.full_name || row.email}</div>
-                    <div className="mono" style={{ fontSize: 11, color: "var(--color-text-muted)" }}>
-                      {row.email}
-                    </div>
-                  </div>
-                ),
-              },
-              {
-                title: "Vai trò trong project",
-                dataIndex: "role",
-                key: "role",
-                render: (r: string) => (
-                  <Tag color={r === "admin" ? "cyan" : r === "reviewer" ? "gold" : "default"}>
-                    {ROLE_LABELS[r as keyof typeof ROLE_LABELS] ?? r}
-                  </Tag>
-                ),
-              },
-              {
-                title: "File đang phụ trách",
-                dataIndex: "assigned_files_count",
-                key: "assigned_files_count",
-                align: "right",
-              },
-              {
-                title: "Thao tác",
-                key: "actions",
-                align: "right",
-                render: (_, row) => {
-                  const canRemove = isSuperAdmin || row.role !== "admin";
-                  if (!canRemove) return null;
-                  return (
-                    <Popconfirm
-                      title={`Gỡ ${row.email} khỏi project?`}
-                      okText="Gỡ"
-                      cancelText="Hủy"
-                      onConfirm={() => removeMemberMutation.mutate(row.user_id)}
-                    >
-                      <Button size="small" danger icon={<DeleteOutlined />}>
-                        Gỡ
-                      </Button>
-                    </Popconfirm>
-                  );
-                },
-              },
-            ]}
-          />
-        </Space>
-      </Card>
-
-      <Row gutter={[12, 12]}>
-        <Col xs={24} lg={12}>
-          <Card size="small" loading={projectsQuery.isLoading} title="Mục đích dữ liệu &amp; Nhãn (Label schema)" style={{ borderColor: "var(--color-border)", height: "100%" }}>
-            <Form layout="vertical">
-              <Form.Item label="Mục đích dữ liệu">
-                <Checkbox.Group
-                  value={purposes}
-                  onChange={(vals) => setPurposes(vals as string[])}
-                  options={[
-                    { label: "STT", value: "stt" },
-                    { label: "Diarization", value: "diar" },
-                    { label: "TTS (v1.1)", value: "tts" },
-                  ]}
-                />
-              </Form.Item>
-              <Form.Item label="Role (gán 1 lần cho speaker, áp cho cả file)">
-                <Space direction="vertical" size={6} style={{ width: "100%" }}>
-                  {roleList.map((label, idx) => (
-                    <div
-                      key={label}
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        padding: "6px 10px",
-                        border: "1px solid var(--color-border)",
-                        borderRadius: "var(--radius-sm)",
+      <Card size="small" style={{ borderColor: "var(--color-border)" }}>
+        <Tabs
+          items={[
+            {
+              key: "members",
+              label: `Thành viên (${membersQuery.data?.length ?? 0})`,
+              children: (
+                <Space direction="vertical" size={12} style={{ width: "100%" }}>
+                  <Space wrap size={8}>
+                    <Select
+                      placeholder="Chọn tài khoản..."
+                      style={{ minWidth: 260 }}
+                      value={selectedUserId}
+                      onChange={setSelectedUserId}
+                      showSearch
+                      optionFilterProp="label"
+                      options={(usersQuery.data ?? [])
+                        .filter((u) => u.active)
+                        .map((u) => ({
+                          value: u.id,
+                          label: `${u.full_name || u.email} (${u.email})`,
+                        }))}
+                    />
+                    <Select
+                      value={selectedRole}
+                      onChange={setSelectedRole}
+                      style={{ width: 150 }}
+                      options={[
+                        { value: "annotator", label: "Annotator" },
+                        { value: "reviewer", label: "Reviewer" },
+                        ...(isSuperAdmin ? [{ value: "admin", label: "Admin project" }] : []),
+                      ]}
+                    />
+                    <Button
+                      type="primary"
+                      icon={<UserAddOutlined />}
+                      disabled={!selectedUserId}
+                      loading={addMemberMutation.isPending}
+                      onClick={() => {
+                        if (!selectedUserId) return;
+                        addMemberMutation.mutate({ user_id: selectedUserId, role: selectedRole });
                       }}
                     >
-                      <span>{label}</span>
-                      <kbd className="kbd-key">Alt+{idx + 1}</kbd>
-                    </div>
-                  ))}
+                      Thêm / Cập nhật
+                    </Button>
+                  </Space>
+
+                  <Table
+                    size="small"
+                    loading={membersQuery.isLoading}
+                    rowKey="user_id"
+                    pagination={false}
+                    dataSource={membersQuery.data ?? []}
+                    locale={{ emptyText: "Chưa có thành viên nào." }}
+                    columns={[
+                      {
+                        title: "Thành viên",
+                        key: "member",
+                        render: (_, row) => (
+                          <div>
+                            <div style={{ fontWeight: 500 }}>{row.full_name || row.email}</div>
+                            <div className="mono" style={{ fontSize: 11.5, color: "var(--color-text-muted)" }}>
+                              {row.email}
+                            </div>
+                          </div>
+                        ),
+                      },
+                      {
+                        title: "Vai trò",
+                        dataIndex: "role",
+                        key: "role",
+                        render: (r: string) => (
+                          <Tag color={r === "admin" ? "cyan" : r === "reviewer" ? "gold" : "default"}>
+                            {ROLE_LABELS[r as keyof typeof ROLE_LABELS] ?? r}
+                          </Tag>
+                        ),
+                      },
+                      {
+                        title: "Số file",
+                        dataIndex: "assigned_files_count",
+                        key: "assigned_files_count",
+                        align: "right",
+                        width: 100,
+                      },
+                      {
+                        title: "",
+                        key: "actions",
+                        align: "right",
+                        width: 90,
+                        render: (_, row) => {
+                          const canRemove = isSuperAdmin || row.role !== "admin";
+                          if (!canRemove) return null;
+                          return (
+                            <Popconfirm
+                              title={`Gỡ ${row.email}?`}
+                              okText="Gỡ"
+                              cancelText="Hủy"
+                              onConfirm={() => removeMemberMutation.mutate(row.user_id)}
+                            >
+                              <Button size="small" danger type="text" icon={<DeleteOutlined />}>
+                                Gỡ
+                              </Button>
+                            </Popconfirm>
+                          );
+                        },
+                      },
+                    ]}
+                  />
                 </Space>
-              </Form.Item>
-              <Form.Item label="Tag đoạn">
-                <Space wrap size={6}>
-                  {tagList.map((tag) => (
-                    <Tag key={tag}>{tag}</Tag>
-                  ))}
+              ),
+            },
+            {
+              key: "settings",
+              label: "Cài đặt & Ngưỡng VAD",
+              children: (
+                <Space direction="vertical" size={14} style={{ width: "100%" }}>
+                  <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                    <Button
+                      type="primary"
+                      icon={<SaveOutlined />}
+                      loading={saveMutation.isPending}
+                      disabled={!project}
+                      onClick={() => saveMutation.mutate()}
+                    >
+                      Lưu cài đặt
+                    </Button>
+                  </div>
+                  <Row gutter={[16, 16]}>
+                    <Col xs={24} lg={12}>
+                      <Form layout="vertical">
+                        <Form.Item label="Mục đích dữ liệu">
+                          <Checkbox.Group
+                            value={purposes}
+                            onChange={(vals) => setPurposes(vals as string[])}
+                            options={[
+                              { label: "STT", value: "stt" },
+                              { label: "Diarization", value: "diar" },
+                              { label: "TTS (v1.1)", value: "tts" },
+                            ]}
+                          />
+                        </Form.Item>
+                        <Form.Item label="Role speaker">
+                          <Space direction="vertical" size={6} style={{ width: "100%" }}>
+                            {roleList.map((label, idx) => (
+                              <div
+                                key={label}
+                                style={{
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "space-between",
+                                  padding: "6px 10px",
+                                  border: "1px solid var(--color-border)",
+                                  borderRadius: "var(--radius-sm)",
+                                }}
+                              >
+                                <span>{label}</span>
+                                <span className="kbd-hint">Alt+{idx + 1}</span>
+                              </div>
+                            ))}
+                          </Space>
+                        </Form.Item>
+                        <Form.Item label="Tag đoạn">
+                          <Space wrap size={6}>
+                            {tagList.map((tag) => (
+                              <Tag key={tag}>{tag}</Tag>
+                            ))}
+                          </Space>
+                        </Form.Item>
+                        <Form.Item label="Link guideline">
+                          <Input
+                            value={guidelineUrl}
+                            onChange={(e) => setGuidelineUrl(e.target.value)}
+                            placeholder="https://..."
+                          />
+                        </Form.Item>
+                      </Form>
+                    </Col>
+
+                    <Col xs={24} lg={12}>
+                      <Form layout="vertical">
+                        <Form.Item label={`Khoảng lặng tối thiểu: ${minSilenceMs} ms`}>
+                          <Slider min={100} max={1000} step={50} value={minSilenceMs} onChange={setMinSilenceMs} />
+                        </Form.Item>
+                        <Form.Item label={`Độ dài mục tiêu: ${targetRange[0]}–${targetRange[1]} s`}>
+                          <Slider
+                            range
+                            min={1}
+                            max={20}
+                            value={targetRange}
+                            onChange={(v) => setTargetRange(v as [number, number])}
+                          />
+                        </Form.Item>
+                        <Form.Item label={`Độ dài tối đa: ${maxDurationS} s`}>
+                          <Slider min={10} max={30} value={maxDurationS} onChange={setMaxDurationS} />
+                        </Form.Item>
+                        <Form.Item label={`Đệm hai đầu: ${padMs} ms`}>
+                          <Slider min={0} max={500} step={25} value={padMs} onChange={setPadMs} />
+                        </Form.Item>
+                        <Form.Item label="Xử lý kênh stereo">
+                          <Select
+                            value={channelMode}
+                            onChange={setChannelMode}
+                            options={[
+                              { value: "auto", label: "Tự động" },
+                              { value: "mono", label: "Gộp 1 kênh" },
+                              { value: "split", label: "Tách 2 kênh" },
+                            ]}
+                          />
+                        </Form.Item>
+                        <Form.Item label={`Ngưỡng thoại VAD: ${vadThreshold.toFixed(2)}`}>
+                          <Slider min={0.2} max={0.85} step={0.05} value={vadThreshold} onChange={setVadThreshold} />
+                        </Form.Item>
+                        <Form.Item label={`Độ dài thoại tối thiểu: ${minSpeechMs} ms`}>
+                          <Slider min={100} max={1000} step={50} value={minSpeechMs} onChange={setMinSpeechMs} />
+                        </Form.Item>
+
+                        <Divider style={{ margin: "12px 0" }}>Lấy mẫu duyệt (%)</Divider>
+                        <Row gutter={8}>
+                          <Col span={6}>
+                            <Form.Item label="Đỏ">
+                              <InputNumber min={0} max={100} value={sampleRed} onChange={(v) => setSampleRed(v ?? 100)} style={{ width: "100%" }} />
+                            </Form.Item>
+                          </Col>
+                          <Col span={6}>
+                            <Form.Item label="Vàng">
+                              <InputNumber min={0} max={100} value={sampleYellow} onChange={(v) => setSampleYellow(v ?? 30)} style={{ width: "100%" }} />
+                            </Form.Item>
+                          </Col>
+                          <Col span={6}>
+                            <Form.Item label="Xanh">
+                              <InputNumber min={0} max={100} value={sampleGreen} onChange={(v) => setSampleGreen(v ?? 10)} style={{ width: "100%" }} />
+                            </Form.Item>
+                          </Col>
+                          <Col span={6}>
+                            <Form.Item label="Reject">
+                              <InputNumber min={5} max={100} value={rejectThreshold} onChange={(v) => setRejectThreshold(v ?? 20)} style={{ width: "100%" }} />
+                            </Form.Item>
+                          </Col>
+                        </Row>
+
+                        <Form.Item label="Diarization" valuePropName="checked" style={{ marginBottom: 0 }}>
+                          <Switch checked={diarEnabled} onChange={setDiarEnabled} />
+                        </Form.Item>
+                      </Form>
+                    </Col>
+                  </Row>
                 </Space>
-              </Form.Item>
-              <Form.Item label="Link quy ước chép lời (Guideline)">
-                <Input
-                  value={guidelineUrl}
-                  onChange={(e) => setGuidelineUrl(e.target.value)}
-                  placeholder="https://..."
-                />
-              </Form.Item>
-            </Form>
-          </Card>
-        </Col>
-
-        <Col xs={24} lg={12}>
-          <Card size="small" loading={projectsQuery.isLoading} title="Cắt đoạn (Silero VAD), Lấy mẫu duyệt &amp; Model" style={{ borderColor: "var(--color-border)", height: "100%" }}>
-            <Form layout="vertical">
-              <Form.Item label={`Khoảng lặng tối thiểu: ${minSilenceMs} ms`}>
-                <Slider min={100} max={1000} step={50} value={minSilenceMs} onChange={setMinSilenceMs} />
-              </Form.Item>
-              <Form.Item label={`Độ dài đoạn mục tiêu: ${targetRange[0]}–${targetRange[1]} giây`}>
-                <Slider
-                  range
-                  min={1}
-                  max={20}
-                  value={targetRange}
-                  onChange={(v) => setTargetRange(v as [number, number])}
-                />
-              </Form.Item>
-              <Form.Item label={`Độ dài tối đa: ${maxDurationS} giây`}>
-                <Slider min={10} max={30} value={maxDurationS} onChange={setMaxDurationS} />
-              </Form.Item>
-              <Form.Item label={`Đệm hai đầu: ${padMs} ms (tự chia midpoint chống chồng lấn)`}>
-                <Slider min={0} max={500} step={25} value={padMs} onChange={setPadMs} />
-              </Form.Item>
-              <Form.Item label="Chế độ kênh stereo (tham khảo Label Studio splitchannels)">
-                <Select
-                  value={channelMode}
-                  onChange={setChannelMode}
-                  options={[
-                    {
-                      value: "auto",
-                      label: "Tự động phát hiện stereo thật (Khuyến nghị — gộp nếu 2 kênh giống nhau)",
-                    },
-                    {
-                      value: "mono",
-                      label: "Luôn gộp 1 kênh (splitchannels=false)",
-                    },
-                    {
-                      value: "split",
-                      label: "Luôn tách 2 kênh (splitchannels=true — cho ghi âm tổng đài)",
-                    },
-                  ]}
-                />
-              </Form.Item>
-              <Form.Item label={`Ngưỡng phát hiện thoại (Silero threshold): ${vadThreshold.toFixed(2)}`}>
-                <Slider min={0.2} max={0.85} step={0.05} value={vadThreshold} onChange={setVadThreshold} />
-              </Form.Item>
-              <Form.Item label={`Độ dài thoại tối thiểu (lọc nhiễu vụn): ${minSpeechMs} ms`}>
-                <Slider min={100} max={1000} step={50} value={minSpeechMs} onChange={setMinSpeechMs} />
-              </Form.Item>
-
-              <Divider style={{ margin: "12px 0" }}>Tỉ lệ lấy mẫu duyệt theo màu</Divider>
-              <Row gutter={8}>
-                <Col span={6}>
-                  <Form.Item label="Đỏ (%)">
-                    <InputNumber min={0} max={100} value={sampleRed} onChange={(v) => setSampleRed(v ?? 100)} style={{ width: "100%" }} />
-                  </Form.Item>
-                </Col>
-                <Col span={6}>
-                  <Form.Item label="Vàng (%)">
-                    <InputNumber min={0} max={100} value={sampleYellow} onChange={(v) => setSampleYellow(v ?? 30)} style={{ width: "100%" }} />
-                  </Form.Item>
-                </Col>
-                <Col span={6}>
-                  <Form.Item label="Xanh (%)">
-                    <InputNumber min={0} max={100} value={sampleGreen} onChange={(v) => setSampleGreen(v ?? 10)} style={{ width: "100%" }} />
-                  </Form.Item>
-                </Col>
-                <Col span={6}>
-                  <Form.Item label="Ngưỡng Reject">
-                    <InputNumber min={5} max={100} value={rejectThreshold} onChange={(v) => setRejectThreshold(v ?? 20)} style={{ width: "100%" }} />
-                  </Form.Item>
-                </Col>
-              </Row>
-
-              <Divider style={{ margin: "12px 0" }}>Engine thực tế</Divider>
-              <Space direction="vertical" size={6} style={{ width: "100%", marginBottom: 12 }}>
-                <div>
-                  <Tag color="success">Ready</Tag> <strong>VAD:</strong> Silero VAD ONNX (CPU)
-                </div>
-                <div>
-                  <Tag color="success">Ready</Tag> <strong>ASR:</strong> Thinklabs STT v1 (API cấu hình qua <code>.env</code>)
-                </div>
-                <div>
-                  <Tag color="warning">Not ready</Tag> <strong>Diarization:</strong> pyannote community-1 (chưa tích hợp)
-                </div>
-                <div>
-                  <Tag color="warning">Not ready</Tag> <strong>LLM hậu xử lý:</strong> chưa tích hợp endpoint
-                </div>
-              </Space>
-
-              <Form.Item label="Bật diarization khi model sẵn sàng" valuePropName="checked" style={{ marginBottom: 0 }}>
-                <Switch checked={diarEnabled} onChange={setDiarEnabled} />
-              </Form.Item>
-            </Form>
-          </Card>
-        </Col>
-      </Row>
+              ),
+            },
+          ]}
+        />
+      </Card>
 
       <Modal
         title="Tạo project mới"
@@ -509,7 +497,7 @@ export default function ProjectsPage() {
             <Input placeholder="Ví dụ: Khám ngoại trú Q1/2027" />
           </Form.Item>
           <Form.Item label="Mã project (tùy chọn)" name="id">
-            <Input placeholder="Để trống để tự sinh mã" />
+            <Input placeholder="Để trống để tự sinh" />
           </Form.Item>
           <Form.Item label="Mô tả" name="description">
             <Input.TextArea rows={2} />

@@ -497,47 +497,29 @@ export default function FilesAndAssignPage() {
 
   return (
     <Space direction="vertical" size={14} style={{ width: "100%" }}>
-      {/* Header */}
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-          gap: 10,
-          alignItems: "center",
-        }}
-      >
-        <div>
-          <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>
-            Trung tâm Dữ liệu, Pipeline &amp; Phân công
-          </h1>
-          <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-            Nhập dữ liệu, theo dõi 6 bước pipeline và chia đều đoạn cho nhiều Annotator trên cùng một màn hình
-          </Typography.Text>
-        </div>
-        <Space size={10}>
-          <Badge
-            status={activeCount > 0 ? "processing" : "success"}
-            text={activeCount > 0 ? `${activeCount} đang xử lý` : "Sẵn sàng"}
-          />
-          <Button
-            icon={<ReloadOutlined />}
-            onClick={() => {
-              audioQuery.refetch();
-              membersQuery.refetch();
-            }}
-            loading={audioQuery.isFetching}
-          >
-            Làm mới
-          </Button>
-        </Space>
+      {/* Top action row */}
+      <div className="page-bar">
+        <Badge
+          status={activeCount > 0 ? "processing" : "success"}
+          text={activeCount > 0 ? `${activeCount} file đang xử lý` : `${allFiles.length} file · ${unassignedCount} chưa giao`}
+        />
+        <Button
+          icon={<ReloadOutlined />}
+          onClick={() => {
+            audioQuery.refetch();
+            membersQuery.refetch();
+          }}
+          loading={audioQuery.isFetching}
+        >
+          Làm mới
+        </Button>
       </div>
 
       {audioQuery.isError && (
         <Alert
           type="error"
           showIcon
-          message="Chưa kết nối được Backend API (:8000)"
+          message="Chưa kết nối được API"
           description={(audioQuery.error as Error).message}
         />
       )}
@@ -547,14 +529,9 @@ export default function FilesAndAssignPage() {
         size="small"
         style={{ borderColor: "var(--color-border)" }}
         styles={{ body: { padding: ingestCollapsed ? "0 16px" : "8px 16px 12px" } }}
-        title={
-          <Space size={8}>
-            <span>Nhập dữ liệu · {activeProjectId}</span>
-            <Tag style={{ fontSize: 11, marginInlineEnd: 0 }}>Audio &amp; Video Extract-only</Tag>
-          </Space>
-        }
+        title="Nhập dữ liệu"
         extra={
-          <Space size={12}>
+          <Space size={10}>
             <Space size={6}>
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                 Consent:
@@ -572,7 +549,7 @@ export default function FilesAndAssignPage() {
               icon={ingestCollapsed ? <DownOutlined /> : <UpOutlined />}
               onClick={() => setIngestCollapsed((v) => !v)}
             >
-              {ingestCollapsed ? "Mở rộng" : "Thu gọn"}
+              {ingestCollapsed ? "Mở" : "Thu gọn"}
             </Button>
           </Space>
         }
@@ -616,10 +593,7 @@ export default function FilesAndAssignPage() {
                           />
                           <div style={{ textAlign: "left" }}>
                             <div style={{ fontWeight: 600, fontSize: 13 }}>
-                              Kéo thả hoặc bấm để chọn Audio (WAV/MP3/M4A/FLAC/OGG...) hoặc Video (MP4/MOV/MKV/WEBM...)
-                            </div>
-                            <div style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
-                              Video tự động tách audio lossless FLAC + WAV 16 kHz bằng ffmpeg -vn
+                              Kéo thả hoặc chọn file Audio / Video (WAV, MP3, M4A, MP4, MOV...)
                             </div>
                           </div>
                         </div>
@@ -829,7 +803,7 @@ export default function FilesAndAssignPage() {
                       <Space size={6} wrap>
                         <TeamOutlined style={{ color: "var(--color-primary)" }} />
                         <Typography.Text strong style={{ fontSize: 13 }}>
-                          Chọn liên tiếp Annotator để chia đều đoạn:
+                          Phân công &amp; Chia đều:
                         </Typography.Text>
                         {activeMembers.length > 0 && (
                           <>
@@ -859,24 +833,21 @@ export default function FilesAndAssignPage() {
 
                       <Space wrap size={8}>
                         <Segmented
-                          size="small"
                           value={assignMode}
                           onChange={(v) => setAssignMode(v as "rebalance" | "replace")}
                           options={[
-                            { label: "San đều chưa làm (giữ người cũ)", value: "rebalance" },
-                            { label: "Thay thế toàn bộ", value: "replace" },
+                            { label: "San đều chưa làm", value: "rebalance" },
+                            { label: "Thay thế", value: "replace" },
                           ]}
                         />
                         <Input
                           type="date"
-                          size="small"
                           value={assignDueDate}
                           onChange={(e) => setAssignDueDate(e.target.value)}
-                          style={{ width: 142 }}
+                          style={{ width: 150 }}
                           aria-label="Hạn hoàn thành"
                         />
                         <Button
-                          size="small"
                           type="primary"
                           icon={<TeamOutlined />}
                           disabled={!canAssignSplit}
@@ -893,10 +864,10 @@ export default function FilesAndAssignPage() {
                           }
                         >
                           {isRebalancingExisting
-                            ? `San đều chưa làm (${effectiveParticipantIds.length} người)`
+                            ? `San đều (${effectiveParticipantIds.length} người)`
                             : effectiveParticipantIds.length <= 1
                               ? "Giao file"
-                              : `Chia đều đoạn (${effectiveParticipantIds.length} người)`}
+                              : `Chia đều (${effectiveParticipantIds.length} người)`}
                         </Button>
                         {selectedHasAssignments && (
                           <Popconfirm
@@ -910,7 +881,7 @@ export default function FilesAndAssignPage() {
                               })
                             }
                           >
-                            <Button size="small" loading={assignSplitMutation.isPending}>
+                            <Button loading={assignSplitMutation.isPending}>
                               Hủy giao
                             </Button>
                           </Popconfirm>
@@ -1027,7 +998,6 @@ export default function FilesAndAssignPage() {
                   >
                     <Space wrap size={8}>
                       <Segmented
-                        size="small"
                         value={statusFilter}
                         onChange={(v) => setStatusFilter(v as typeof statusFilter)}
                         options={[
@@ -1039,19 +1009,18 @@ export default function FilesAndAssignPage() {
                         ]}
                       />
                       <Input
-                        size="small"
                         allowClear
                         prefix={<SearchOutlined aria-hidden="true" />}
                         placeholder="Tìm tên file..."
                         value={searchText}
                         onChange={(e) => setSearchText(e.target.value)}
-                        style={{ width: 200 }}
+                        style={{ width: 220 }}
                       />
                     </Space>
                     {selectedAudioKeys.length > 0 && (
                       <Popconfirm
                         title={`Xóa ${selectedAudioKeys.length} file đã chọn?`}
-                        description="Xóa bản ghi DB, đoạn VAD/transcript và artifact chuẩn hóa. File gốc Drop-zone / MinIO được giữ nguyên."
+                        description="File gốc Drop-zone / MinIO được giữ nguyên."
                         okText="Xóa"
                         cancelText="Hủy"
                         okButtonProps={{ danger: true, loading: batchDeleteMutation.isPending }}
@@ -1060,7 +1029,6 @@ export default function FilesAndAssignPage() {
                         }
                       >
                         <Button
-                          size="small"
                           danger
                           icon={<DeleteOutlined />}
                           loading={batchDeleteMutation.isPending}

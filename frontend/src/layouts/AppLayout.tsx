@@ -62,7 +62,7 @@ const NAV_GROUPS: NavGroup[] = [
         icon: <InboxOutlined />,
         roles: ["super_admin", "admin", "reviewer", "annotator"],
       },
-      { key: "/editor", label: "Gán nhãn (Editor)", icon: <AudioOutlined />, roles: ["super_admin", "admin", "reviewer", "annotator"] },
+      { key: "/editor", label: "Gán nhãn", icon: <AudioOutlined />, roles: ["super_admin", "admin", "reviewer", "annotator"] },
       {
         key: "/review",
         label: "Duyệt chéo",
@@ -85,27 +85,21 @@ const NAV_GROUPS: NavGroup[] = [
     label: "Hệ thống",
     items: [
       { key: "/admin", label: "Quản trị hệ thống", icon: <SettingOutlined />, roles: ["super_admin", "admin"] },
-      { key: "/tts", label: "TTS (v1.1)", icon: <SoundOutlined />, roles: ["super_admin", "admin", "reviewer"] },
-    ],
-  },
-  {
-    key: "help",
-    label: "Hỗ trợ",
-    items: [
-      { key: "/guide", label: "Hướng dẫn (/guide)", icon: <BookOutlined />, roles: ["super_admin", "admin", "reviewer", "annotator"] },
+      { key: "/tts", label: "Tuyển chọn TTS", icon: <SoundOutlined />, roles: ["super_admin", "admin", "reviewer"] },
+      { key: "/guide", label: "Hướng dẫn", icon: <BookOutlined />, roles: ["super_admin", "admin", "reviewer", "annotator"] },
     ],
   },
 ];
 
 const ROUTE_TITLES: Record<string, string> = {
-  "/": "Dashboard & Pipeline",
+  "/": "Dashboard",
   "/queue": "Hàng đợi của tôi",
   "/review": "Duyệt chéo",
   "/projects": "Project & Thành viên",
   "/files": "File & Phân công",
-  "/exports": "QA & Export Dataset",
+  "/exports": "QA & Export",
   "/admin": "Quản trị hệ thống",
-  "/tts": "Pha TTS (v1.1 preview)",
+  "/tts": "Tuyển chọn TTS",
   "/guide": "Hướng dẫn sử dụng",
 };
 
@@ -337,7 +331,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
               icon={<QuestionCircleOutlined />}
               onClick={() => setHelpOpen(true)}
             >
-              Hướng dẫn (?)
+              Hướng dẫn
             </Button>
             <Dropdown menu={{ items: userMenuItems }} trigger={["click"]} placement="bottomRight">
               <Button size="small" className="header-pill-btn" icon={<UserOutlined />}>
@@ -355,9 +349,9 @@ export function AppLayout({ children }: { children: ReactNode }) {
         <Content
           id="main-content"
           tabIndex={-1}
-          style={{ padding: 20, outline: "none", overflowX: "hidden" }}
+          style={{ padding: "16px 20px", outline: "none", overflowX: "hidden" }}
         >
-          {children}
+          <div className="page-container">{children}</div>
         </Content>
       </Layout>
 
