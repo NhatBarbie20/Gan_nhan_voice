@@ -11,6 +11,12 @@ from sqlalchemy.orm import Session
 
 from voice_api.core.config import Settings, get_settings
 from voice_api.db.session import get_db
+from voice_api.services.exporter import (
+    CreateExportRequest,
+    ExportJobResponse,
+    ExportNotFoundError,
+    ExportService,
+)
 from voice_api.services.ingest import (
     AudioFileDetailResponse,
     AudioNotFoundError,
@@ -47,6 +53,13 @@ def get_workspace_service(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> WorkspaceService:
     return WorkspaceService(db=db, storage=storage, settings=settings)
+
+
+def get_export_service(
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> ExportService:
+    return ExportService(db=db, settings=settings)
 
 
 @router.get(
@@ -273,3 +286,65 @@ def record_verdict(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except VersionConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+@router.post(
+    "/exports",
+    response_model=ExportJobResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Tạo snapshot export đa tác vụ (stt/tts/rttm/asr_eval/llm_correction)",
+)
+def create_export(
+    body: CreateExportRequest,
+    service: ExportService = Depends(get_export_service),  # noqa: B008
+) -> ExportJobResponse:
+    try:
+        return service.create_export(body)
+    except ProjectNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get(
+    "/exports",
+    response_model=list[ExportJobResponse],
+    summary="Danh sách snapshot export đã tạo theo project",
+)
+def list_exports(
+    project_id: Annotated[str, Query()] = "proj_01",
+    service: ExportService = Depends(get_export_service),  # noqa: B008
+) -> list[ExportJobResponse]:
+    return service.list_exports(project_id)
+
+
+@router.get(
+    "/exports/{export_id}",
+    response_model=ExportJobResponse,
+    summary="Xem manifest và thông tin snapshot export",
+)
+def get_export(
+    export_id: str,
+    service: ExportService = Depends(get_export_service),  # noqa: B008
+) -> ExportJobResponse:
+    try:
+        return service.get_export(export_id)
+    except ExportNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get(
+    "/exports/{export_id}/download",
+    summary="Tải file ZIP snapshot export",
+)
+def download_export(
+    export_id: str,
+    service: ExportService = Depends(get_export_service),  # noqa: B008
+) -> FileResponse:
+    try:
+        row, zip_path = service.resolve_export_zip_path(export_id)
+    except ExportNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return FileResponse(
+        path=str(zip_path),
+        media_type="application/zip",
+        filename=f"{row.project_id}_{row.format}_{row.id[:8]}.zip",
+    )

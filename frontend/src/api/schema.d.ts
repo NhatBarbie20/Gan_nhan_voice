@@ -1605,9 +1605,31 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** Danh sách snapshot export đã tạo theo project */
+        get: {
+            parameters: {
+                query?: {
+                    project_id?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Export snapshots list */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ExportJobResponse"][];
+                    };
+                };
+            };
+        };
         put?: never;
-        /** Tạo snapshot export (stt/rttm/asr_eval/tts) */
+        /** Tạo snapshot export đa tác vụ (stt/tts/rttm/asr_eval/llm_correction) */
         post: {
             parameters: {
                 query?: never;
@@ -1615,14 +1637,20 @@ export interface paths {
                 path?: never;
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["CreateExportRequest"];
+                };
+            };
             responses: {
-                /** @description Export job created */
+                /** @description Export snapshot created */
                 201: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["ExportJobResponse"];
+                    };
                 };
                 403: components["responses"]["Forbidden"];
             };
@@ -1652,8 +1680,53 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Export metadata & presigned URL */
+                /** @description Export metadata & download URL */
                 200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ExportJobResponse"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/exports/{export_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Tải file ZIP snapshot export */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    export_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description ZIP archive */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Không tìm thấy export */
+                404: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -1842,6 +1915,9 @@ export interface components {
             note?: string;
             verdict?: string | null;
             error_types?: string[];
+            audio_metrics?: {
+                [key: string]: unknown;
+            };
             asr_text?: string | null;
             llm_text?: string | null;
             current_text?: string | null;
@@ -2083,6 +2159,44 @@ export interface components {
             full_name: string;
             is_super_admin: boolean;
             active: boolean;
+            /** Format: date-time */
+            created_at?: string | null;
+        };
+        CreateExportRequest: {
+            /** @default proj_01 */
+            project_id: string;
+            /**
+             * @default master
+             * @enum {string}
+             */
+            format: "master" | "stt" | "tts" | "rttm" | "asr_eval" | "llm_correction";
+            include_statuses?: string[];
+            /** @default true */
+            include_editing_judged: boolean;
+            exclude_tags?: string[];
+            /** @default false */
+            split_by_file: boolean;
+            /** @default 42 */
+            split_seed: number;
+            /** @default false */
+            separate_synthetic: boolean;
+            min_snr_db?: number | null;
+            /** @default false */
+            include_audio_clips: boolean;
+        };
+        ExportJobResponse: {
+            id: string;
+            project_id: string;
+            format: string;
+            schema_version: number;
+            uri?: string | null;
+            download_url: string;
+            filter: {
+                [key: string]: unknown;
+            };
+            manifest: {
+                [key: string]: unknown;
+            };
             /** Format: date-time */
             created_at?: string | null;
         };

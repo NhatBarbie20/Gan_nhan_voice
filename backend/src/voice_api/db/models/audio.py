@@ -43,6 +43,8 @@ class AudioFile(Base):
     content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     media_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="audio")
     original_ext: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    language: Mapped[str] = mapped_column(String(16), nullable=False, default="vi")
+    domain: Mapped[str] = mapped_column(String(64), nullable=False, default="general")
     recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     consent_ok: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     synthetic: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

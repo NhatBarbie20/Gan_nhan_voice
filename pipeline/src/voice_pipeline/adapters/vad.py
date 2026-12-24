@@ -36,6 +36,45 @@ def load_pcm16_mono_float32(wav_path: Path) -> tuple[np.ndarray, int]:
     return pcm, sr
 
 
+def compute_audio_metrics(samples: np.ndarray, sample_rate: int = SAMPLE_RATE) -> dict[str, float]:
+    """Compute lightweight CPU audio quality metrics (SNR, RMS/peak dBFS, clipping ratio).
+
+    Uses 20 ms frame energy percentiles (p90 / p10) for speech-to-noise estimation so
+    downstream ASR/TTS filtering can select clean segments without external GPU models.
+    """
+    if samples.size == 0:
+        return {"snr_db": 0.0, "rms_dbfs": -96.0, "peak_dbfs": -96.0, "clipping_ratio": 0.0}
+
+    x = np.asarray(samples, dtype=np.float32)
+    abs_x = np.abs(x)
+    peak = float(np.max(abs_x))
+    rms = float(np.sqrt(np.mean(x * x)))
+    clipping_ratio = float(np.mean(abs_x >= 0.99))
+
+    eps = 1e-10
+    rms_dbfs = round(max(-96.0, 20.0 * float(np.log10(max(rms, eps)))), 2)
+    peak_dbfs = round(max(-96.0, 20.0 * float(np.log10(max(peak, eps)))), 2)
+
+    frame_len = max(1, int(round(sample_rate * 0.02)))  # 20 ms frames
+    n_frames = x.size // frame_len
+    if n_frames >= 3:
+        trimmed = x[: n_frames * frame_len].reshape(n_frames, frame_len)
+        powers = np.mean(trimmed * trimmed, axis=1)
+        p90 = float(np.percentile(powers, 90))
+        p10 = float(np.percentile(powers, 10))
+        snr_db = 10.0 * float(np.log10(max(p90, eps) / max(p10, eps))) if p90 > eps else 0.0
+    else:
+        snr_db = 0.0
+
+    snr_db = round(max(0.0, min(60.0, snr_db)), 2)
+    return {
+        "snr_db": snr_db,
+        "rms_dbfs": rms_dbfs,
+        "peak_dbfs": peak_dbfs,
+        "clipping_ratio": round(clipping_ratio, 5),
+    }
+
+
 def compute_channel_correlation(wav_a: Path, wav_b: Path) -> float:
     """Return absolute Pearson correlation (0..1) between two mono PCM16 WAV tracks.
 

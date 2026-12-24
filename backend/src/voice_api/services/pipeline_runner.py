@@ -29,7 +29,9 @@ from vn_voice_shared.text_norm import normalize_vietnamese_text
 from voice_pipeline.adapters import (
     SileroVadAdapter,
     ThinklabsSttAdapter,
+    compute_audio_metrics,
     compute_channel_correlation,
+    load_pcm16_mono_float32,
     slice_wav_bytes,
 )
 
@@ -329,6 +331,8 @@ def _execute_normalize(
             for p in wav_paths
         ]
         peaks = compute_wav_peaks(wav_paths[0])
+        file_samples, file_sr = load_pcm16_mono_float32(wav_paths[0])
+        file_metrics = compute_audio_metrics(file_samples, file_sr)
         peaks_path = out_dir / "peaks.json"
         peaks_path.write_text(
             json.dumps({"peaks": peaks, "duration_s": meta["duration_s"]}), encoding="utf-8"
@@ -344,6 +348,7 @@ def _execute_normalize(
                 audio.sample_rate = meta["sample_rate"]
                 audio.channels = effective_channels
                 audio.codec = meta["codec"]
+                audio.snr_db = file_metrics["snr_db"]
                 audio.uri_16k = uris_16k
                 audio.uri_peaks = peaks_uri
                 db.commit()
@@ -398,9 +403,14 @@ def _execute_vad(
 
     all_segments: list[dict[str, Any]] = []
     for ch, wav_path in enumerate(active_wavs):
+        samples, sr = load_pcm16_mono_float32(wav_path)
         segs = adapter.run_on_wav(wav_path, params=vad_params)
         for seg in segs:
-            all_segments.append({"channel": ch, **seg})
+            i0 = max(0, int(round(seg["start_ms"] * sr / 1000.0)))
+            i1 = min(samples.size, int(round(seg["end_ms"] * sr / 1000.0)))
+            metrics = compute_audio_metrics(samples[i0:i1], sr)
+            metrics["duration_s"] = round(max(0, seg["end_ms"] - seg["start_ms"]) / 1000.0, 3)
+            all_segments.append({"channel": ch, "audio_metrics": metrics, **seg})
 
     all_segments.sort(key=lambda s: (s["start_ms"], s["channel"]))
 
@@ -439,6 +449,7 @@ def _execute_vad(
                     end_ms=seg["end_ms"],
                     status="pending",
                     priority="yellow",
+                    audio_metrics=seg.get("audio_metrics", {}),
                 )
             )
         db.commit()
@@ -534,7 +545,9 @@ def _execute_classify(sf: sessionmaker[Session], audio_id: str) -> None:
                     .limit(1)
                 ).scalar_one_or_none()
             )
-            if asr_row is None or not asr_row.text.strip():
+            snr_db = (seg.audio_metrics or {}).get("snr_db")
+            low_snr = isinstance(snr_db, (int, float)) and snr_db < 10.0
+            if asr_row is None or not asr_row.text.strip() or low_snr:
                 seg.priority = "red"
             else:
                 # Word-level confidence & LLM diff are not yet available -> yellow (honest).

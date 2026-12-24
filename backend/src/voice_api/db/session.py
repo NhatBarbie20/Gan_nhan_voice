@@ -6,7 +6,7 @@ import logging
 from collections.abc import Generator
 from pathlib import Path
 
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -45,6 +45,38 @@ def get_active_db_backend() -> str:
     return active_db_backend
 
 
+def _ensure_dev_schema_columns(eng: Engine) -> None:
+    """Safely backfill newly added columns on existing local SQLite dev DBs."""
+    if eng.dialect.name != "sqlite":
+        return
+    inspector = inspect(eng)
+    table_names = set(inspector.get_table_names())
+    alter_statements: list[str] = []
+
+    if "audio_files" in table_names:
+        af_cols = {c["name"] for c in inspector.get_columns("audio_files")}
+        if "language" not in af_cols:
+            alter_statements.append(
+                "ALTER TABLE audio_files ADD COLUMN language VARCHAR(16) NOT NULL DEFAULT 'vi'"
+            )
+        if "domain" not in af_cols:
+            alter_statements.append(
+                "ALTER TABLE audio_files ADD COLUMN domain VARCHAR(64) NOT NULL DEFAULT 'general'"
+            )
+
+    if "segments" in table_names:
+        seg_cols = {c["name"] for c in inspector.get_columns("segments")}
+        if "audio_metrics" not in seg_cols:
+            alter_statements.append(
+                "ALTER TABLE segments ADD COLUMN audio_metrics JSON NOT NULL DEFAULT '{}'"
+            )
+
+    if alter_statements:
+        with eng.begin() as conn:
+            for stmt in alter_statements:
+                conn.execute(text(stmt))
+
+
 def init_db_for_runtime() -> None:
     """Connect to PostgreSQL when available, or fall back to local SQLite in stub dev mode.
 
@@ -78,6 +110,7 @@ def init_db_for_runtime() -> None:
         active_db_backend = "sqlite-dev"
 
     Base.metadata.create_all(bind=engine)
+    _ensure_dev_schema_columns(engine)
 
     with SessionLocal() as db:
         if db.get(Project, "proj_01") is None:

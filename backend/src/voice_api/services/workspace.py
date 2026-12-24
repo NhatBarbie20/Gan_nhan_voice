@@ -282,6 +282,7 @@ class WorkspaceService:
             verdict=judgement.verdict if judgement else None,
             error_types=list(judgement.error_types or []) if judgement else [],
             work_ms=int(seg.work_ms or 0),
+            audio_metrics=dict(seg.audio_metrics or {}),
             model_version=asr_tr.model_version if asr_tr else None,
             version=seg.version,
         )
@@ -662,6 +663,7 @@ class WorkspaceService:
         )
         asr_tr = next((t for t in trs if t.source == "asr"), None)
         llm_tr = next((t for t in trs if t.source == "llm"), None)
+        cur_tr = next((t for t in trs if t.id == seg.current_transcript_id), None) or asr_tr
         asr_text = asr_tr.text if asr_tr else ""
         llm_text = llm_tr.text if llm_tr else None
 
@@ -673,6 +675,23 @@ class WorkspaceService:
             final_text = (payload.text if payload.text is not None else asr_text).strip()
             error_types = list(dict.fromkeys(payload.error_types))
             wer = round(compute_wer(asr_text, final_text), 4)
+
+        latest_judgement = (
+            self.db.execute(
+                select(AsrJudgement)
+                .where(AsrJudgement.segment_id == seg.id)
+                .order_by(AsrJudgement.created_at.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+        )
+        if (
+            latest_judgement is not None
+            and latest_judgement.verdict == payload.verdict
+            and list(latest_judgement.error_types or []) == error_types
+            and (cur_tr.text if cur_tr else "") == final_text
+        ):
+            # Idempotent no-op: avoid appending duplicate transcripts/judgements on double click.
+            return self._segment_to_detail(seg)
 
         tr = Transcript(
             segment_id=seg.id,

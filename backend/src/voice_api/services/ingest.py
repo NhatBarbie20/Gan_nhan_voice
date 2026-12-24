@@ -143,6 +143,7 @@ class SegmentDetailResponse(BaseModel):
     verdict: str | None = None
     error_types: list[str] = Field(default_factory=list)
     work_ms: int = 0
+    audio_metrics: dict[str, Any] = Field(default_factory=dict)
     model_version: str | None = None
     version: int = 1
 
@@ -433,6 +434,7 @@ class IngestService:
                     verdict=judgement.verdict if judgement else None,
                     error_types=list(judgement.error_types or []) if judgement else [],
                     work_ms=int(seg.work_ms or 0),
+                    audio_metrics=dict(seg.audio_metrics or {}),
                     model_version=asr_tr.model_version if asr_tr else None,
                     version=seg.version,
                 )

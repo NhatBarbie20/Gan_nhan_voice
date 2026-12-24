@@ -173,4 +173,5 @@ curl -sS -o /dev/null -D - -H "Origin: http://localhost:5173" -H "Range: bytes=0
 - [Hợp đồng REST API (OpenAPI 3.1.0)](docs/contracts/openapi.yaml)
 - [Hợp đồng Adapter Pipeline 6 bước & định dạng media](docs/contracts/adapter-contract.md)
 - [Hệ thống thiết kế UI & Accessibility (WCAG 2.2 AA)](docs/design/ui-design-system.md)
+- [Hướng dẫn cấu trúc CSV/JSONL & cắt ghép dữ liệu khi train (ASR/TTS/Diar/LLM)](docs/data/export-schema-and-training-guide.md)
 - [Kế hoạch Docker Compose incremental (Stage 0 → Stage 3)](docs/infra/docker-compose-plan.md)

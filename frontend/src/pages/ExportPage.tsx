@@ -1,18 +1,39 @@
-import { DownloadOutlined } from "@ant-design/icons";
-import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, Card, Checkbox, Col, Radio, Row, Space, Tooltip, Typography } from "antd";
-import { useState } from "react";
+import { DownloadOutlined, ReloadOutlined } from "@ant-design/icons";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Alert,
+  Button,
+  Card,
+  Col,
+  Row,
+  Space,
+  Table,
+  Tag,
+  Typography,
+} from "antd";
 
 import { apiFetch } from "../api/client";
 import type { components } from "../api/schema";
+import { useRolePreview } from "../context/RolePreviewContext";
 
 type ProjectStatsResponse = components["schemas"]["ProjectStatsResponse"];
+type ExportJobResponse = components["schemas"]["ExportJobResponse"];
 
 const PROJECT_ID = "proj_01";
 
+function formatDuration(seconds: number): string {
+  if (!seconds || seconds <= 0) return "0s";
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const m = Math.floor(seconds / 60);
+  const s = Math.round(seconds % 60);
+  if (m < 60) return `${m}p ${s}s`;
+  const h = Math.floor(m / 60);
+  return `${h}g ${m % 60}p`;
+}
+
 export default function ExportPage() {
-  const [format, setFormat] = useState<"stt" | "rttm" | "asr_eval">("stt");
-  const [filters, setFilters] = useState<string[]>(["exclude_pii", "split_by_file"]);
+  const { notify } = useRolePreview();
+  const queryClient = useQueryClient();
 
   const statsQuery = useQuery<ProjectStatsResponse>({
     queryKey: ["project-stats", PROJECT_ID],
@@ -20,94 +41,198 @@ export default function ExportPage() {
     retry: 1,
   });
 
-  const stats = statsQuery.data;
+  const exportsQuery = useQuery<ExportJobResponse[]>({
+    queryKey: ["exports", PROJECT_ID],
+    queryFn: () => apiFetch<ExportJobResponse[]>(`/exports?project_id=${PROJECT_ID}`),
+    retry: 1,
+  });
 
-  const manifestPreview = {
-    schema_version: 1,
-    project_id: PROJECT_ID,
-    format,
-    statuses: format === "rttm" ? ["approved", "accepted", "discarded"] : ["approved", "accepted"],
-    exclude_tags: filters.includes("exclude_pii") ? ["thông tin cá nhân"] : [],
-    split_strategy: filters.includes("split_by_file") ? "by_audio_file (80/10/10)" : "none",
-    separate_synthetic: filters.includes("separate_synth"),
-    real_totals: {
-      files: stats?.files.total ?? 0,
-      segments: stats?.segments.total ?? 0,
-      labeled_segments: stats?.segments.labeled_count ?? 0,
-      accepted_segments: stats?.segments.by_status?.accepted ?? 0,
-      total_duration_hours: stats?.files.total_duration_hours ?? 0,
-      speakers_count: stats?.speakers_count ?? 0,
+  const createExportMutation = useMutation({
+    mutationFn: () =>
+      apiFetch<ExportJobResponse>("/exports", {
+        method: "POST",
+        body: JSON.stringify({
+          project_id: PROJECT_ID,
+          format: "master",
+        }),
+      }),
+    onSuccess: async (created) => {
+      await queryClient.invalidateQueries({ queryKey: ["exports", PROJECT_ID] });
+      const totals = (created.manifest?.totals ?? {}) as { segments?: number; files?: number };
+      notify(
+        "success",
+        `Đã tạo gói dataset chuẩn (${totals.segments ?? 0} đoạn từ ${totals.files ?? 0} file).`,
+      );
     },
-  };
+    onError: (err: Error) => notify("error", `Lỗi tạo export: ${err.message}`),
+  });
+
+  const stats = statsQuery.data;
 
   return (
     <Space direction="vertical" size={16} style={{ width: "100%" }}>
-      <div>
-        <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>QA &amp; Export Dataset</h1>
-        <Typography.Text type="secondary">
-          Số liệu thực tế từ project {PROJECT_ID}. Chỉ xuất đoạn đã duyệt hoặc chấp nhận, luôn kèm manifest.json.
-        </Typography.Text>
+      <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+        <div>
+          <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>QA &amp; Export Dataset</h1>
+          <Typography.Text type="secondary">
+            Xuất 1 gói chuẩn duy nhất dùng chung cho ASR, TTS, Diarization và LLM (project {PROJECT_ID})
+          </Typography.Text>
+        </div>
+        <Button
+          icon={<ReloadOutlined />}
+          onClick={() => {
+            statsQuery.refetch();
+            exportsQuery.refetch();
+          }}
+        >
+          Làm mới
+        </Button>
       </div>
 
       {statsQuery.isError && (
         <Alert type="error" showIcon message={(statsQuery.error as Error).message} />
       )}
 
-      <Row gutter={[12, 12]}>
-        <Col xs={24} lg={13}>
-          <Card size="small" title="Cấu hình snapshot export" style={{ borderColor: "var(--color-border)", height: "100%" }}>
-            <Space direction="vertical" size={14} style={{ width: "100%" }}>
-              <Radio.Group value={format} onChange={(e) => setFormat(e.target.value)}>
-                <Radio.Button value="stt">STT (JSONL + WAV)</Radio.Button>
-                <Radio.Button value="rttm">Diarization (RTTM + UEM)</Radio.Button>
-                <Radio.Button value="asr_eval">Đánh giá ASR (CSV)</Radio.Button>
-              </Radio.Group>
+      <Card size="small" title="Xuất Dataset chuẩn" style={{ borderColor: "var(--color-border)" }}>
+        <Space direction="vertical" size={14} style={{ width: "100%" }}>
+          <Row gutter={[12, 12]}>
+            <Col xs={12} sm={6}>
+              <Card size="small" style={{ background: "#F8FAFC", borderColor: "var(--color-border)" }}>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  Tổng file
+                </Typography.Text>
+                <div className="mono" style={{ fontSize: 20, fontWeight: 700, marginTop: 2 }}>
+                  {stats?.files.total ?? 0}
+                </div>
+              </Card>
+            </Col>
+            <Col xs={12} sm={6}>
+              <Card size="small" style={{ background: "#F8FAFC", borderColor: "var(--color-border)" }}>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  Đoạn sẵn sàng xuất
+                </Typography.Text>
+                <div className="mono" style={{ fontSize: 20, fontWeight: 700, marginTop: 2 }}>
+                  {stats?.segments.labeled_count ?? 0}
+                </div>
+              </Card>
+            </Col>
+            <Col xs={12} sm={6}>
+              <Card size="small" style={{ background: "#F8FAFC", borderColor: "var(--color-border)" }}>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  Tổng thời lượng
+                </Typography.Text>
+                <div className="mono" style={{ fontSize: 20, fontWeight: 700, marginTop: 2 }}>
+                  {formatDuration(stats?.files.total_duration_s ?? 0)}
+                </div>
+              </Card>
+            </Col>
+            <Col xs={12} sm={6}>
+              <Card size="small" style={{ background: "#F8FAFC", borderColor: "var(--color-border)" }}>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  Số speaker
+                </Typography.Text>
+                <div className="mono" style={{ fontSize: 20, fontWeight: 700, marginTop: 2 }}>
+                  {stats?.speakers_count ?? 0}
+                </div>
+              </Card>
+            </Col>
+          </Row>
 
-              <Checkbox.Group
-                value={filters}
-                onChange={(vals) => setFilters(vals as string[])}
-                style={{ display: "grid", gap: 8 }}
-                options={[
-                  { label: 'Loại đoạn có tag "thông tin cá nhân" (khuyến nghị mặc định)', value: "exclude_pii" },
-                  { label: "Chia train/val/test theo file (tránh rò rỉ speaker)", value: "split_by_file" },
-                  { label: "Tách riêng audio synthetic=true", value: "separate_synth" },
-                ]}
-              />
+          <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+            Gói ZIP gồm{" "}
+            <code className="mono">dataset.csv</code>,{" "}
+            <code className="mono">dataset.jsonl</code>,{" "}
+            <code className="mono">diarization.rttm</code>,{" "}
+            <code className="mono">evaluation.uem</code> và{" "}
+            <code className="mono">manifest.json</code>. Tự động xuất toàn bộ đoạn đã chấm &amp; đã nộp,
+            loại PII (&ldquo;thông tin cá nhân&rdquo;), chỉ lưu{" "}
+            <code className="mono">start/end</code> (không nhân đôi file WAV, không chia split).
+          </Typography.Text>
 
-              <Alert
-                type="info"
-                showIcon
-                message="Worker đóng gói export (JSONL/RTTM/CSV) chưa triển khai. Hiện tại bạn có thể xem trước số liệu thật trong manifest.json ở bên phải."
-              />
-
-              <Tooltip title="Worker export chưa triển khai">
-                <Button type="primary" icon={<DownloadOutlined />} disabled>
-                  Tạo snapshot export (sắp có)
-                </Button>
-              </Tooltip>
-            </Space>
-          </Card>
-        </Col>
-
-        <Col xs={24} lg={11}>
-          <Card size="small" title="Xem trước manifest.json (số liệu thật)" style={{ borderColor: "var(--color-border)", height: "100%" }}>
-            <pre
-              className="mono"
-              style={{
-                margin: 0,
-                padding: 12,
-                background: "#F8FAFC",
-                border: "1px solid var(--color-border)",
-                borderRadius: "var(--radius-sm)",
-                fontSize: 12,
-                overflowX: "auto",
-              }}
+          <div>
+            <Button
+              type="primary"
+              size="large"
+              icon={<DownloadOutlined />}
+              loading={createExportMutation.isPending}
+              onClick={() => createExportMutation.mutate()}
             >
-              {JSON.stringify(manifestPreview, null, 2)}
-            </pre>
-          </Card>
-        </Col>
-      </Row>
+              Xuất Dataset chuẩn (ZIP)
+            </Button>
+          </div>
+        </Space>
+      </Card>
+
+      <Card
+        size="small"
+        title={`Lịch sử snapshot đã xuất (${exportsQuery.data?.length ?? 0})`}
+        style={{ borderColor: "var(--color-border)" }}
+      >
+        <Table
+          size="small"
+          loading={exportsQuery.isLoading}
+          rowKey="id"
+          pagination={{ pageSize: 8 }}
+          dataSource={exportsQuery.data ?? []}
+          locale={{ emptyText: "Chưa có snapshot nào. Bấm 'Xuất Dataset chuẩn (ZIP)' ở trên để tạo." }}
+          columns={[
+            {
+              title: "ID",
+              dataIndex: "id",
+              key: "id",
+              render: (v: string) => <span className="mono">{v.slice(0, 10)}</span>,
+            },
+            {
+              title: "Định dạng",
+              dataIndex: "format",
+              key: "format",
+              render: (f: string) => (
+                <Tag color={f === "master" ? "cyan" : "default"}>
+                  {f === "master" ? "Dataset chuẩn (master)" : f}
+                </Tag>
+              ),
+            },
+            {
+              title: "Quy mô",
+              key: "totals",
+              render: (_, row) => {
+                const t = (row.manifest?.totals ?? {}) as {
+                  files?: number;
+                  segments?: number;
+                  duration_s?: number;
+                };
+                return (
+                  <span className="mono" style={{ fontSize: 12 }}>
+                    {t.segments ?? 0} đoạn / {t.files ?? 0} file ({(t.duration_s ?? 0).toFixed(1)}s)
+                  </span>
+                );
+              },
+            },
+            {
+              title: "Tạo lúc",
+              dataIndex: "created_at",
+              key: "created_at",
+              render: (v?: string | null) => (v ? new Date(v).toLocaleString("vi-VN") : "—"),
+            },
+            {
+              title: "Tải về",
+              key: "actions",
+              align: "right",
+              render: (_, row) => (
+                <Button
+                  size="small"
+                  type="primary"
+                  icon={<DownloadOutlined />}
+                  href={row.download_url}
+                  target="_blank"
+                >
+                  Tải ZIP
+                </Button>
+              ),
+            },
+          ]}
+        />
+      </Card>
     </Space>
   );
 }

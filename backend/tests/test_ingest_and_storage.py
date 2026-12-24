@@ -59,7 +59,8 @@ class _FakeAsrAdapter:
         ]
 
 
-def _make_real_wav_bytes(duration_s: float = 0.12, sample_rate: int = 16000) -> bytes:
+def _make_real_wav_bytes(duration_s: float = 0.24, sample_rate: int = 16000) -> bytes:
+    """Create a PCM16 WAV with quiet background and active tone burst (SNR > 15 dB)."""
     buf = io.BytesIO()
     n_frames = int(duration_s * sample_rate)
     with wave.open(buf, "wb") as wf:
@@ -68,7 +69,9 @@ def _make_real_wav_bytes(duration_s: float = 0.12, sample_rate: int = 16000) -> 
         wf.setframerate(sample_rate)
         frames = bytearray()
         for i in range(n_frames):
-            val = int(12000 * math.sin(2 * math.pi * 440 * i / sample_rate))
+            t = i / sample_rate
+            amp = 12000 if (duration_s * 0.2) <= t <= (duration_s * 0.8) else 80
+            val = int(amp * math.sin(2 * math.pi * 440 * t))
             frames.extend(struct.pack("<h", val))
         wf.writeframes(bytes(frames))
     return buf.getvalue()

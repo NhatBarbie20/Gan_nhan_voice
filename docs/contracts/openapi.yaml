@@ -610,11 +610,36 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
 
   /exports:
+    get:
+      tags: [exports]
+      summary: Danh sách snapshot export đã tạo theo project
+      parameters:
+        - name: project_id
+          in: query
+          required: false
+          schema: { type: string, default: proj_01 }
+      responses:
+        '200':
+          description: Export snapshots list
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ExportJobResponse' }
     post:
       tags: [exports]
-      summary: Tạo snapshot export (stt/rttm/asr_eval/tts)
+      summary: Tạo snapshot export đa tác vụ (stt/tts/rttm/asr_eval/llm_correction)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateExportRequest' }
       responses:
-        '201': { description: Export job created }
+        '201':
+          description: Export snapshot created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExportJobResponse' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
   /exports/{export_id}:
@@ -627,7 +652,24 @@ paths:
           required: true
           schema: { type: string }
       responses:
-        '200': { description: Export metadata & presigned URL }
+        '200':
+          description: Export metadata & download URL
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExportJobResponse' }
+
+  /exports/{export_id}/download:
+    get:
+      tags: [exports]
+      summary: Tải file ZIP snapshot export
+      parameters:
+        - name: export_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: ZIP archive }
+        '404': { description: Không tìm thấy export }
 
   /tts/eval-sets:
     post:
@@ -774,6 +816,7 @@ components:
         error_types:
           type: array
           items: { type: string }
+        audio_metrics: { type: object, additionalProperties: true }
         asr_text: { type: string, nullable: true }
         llm_text: { type: string, nullable: true }
         current_text: { type: string, nullable: true }
@@ -1085,4 +1128,39 @@ components:
         full_name: { type: string }
         is_super_admin: { type: boolean }
         active: { type: boolean }
+        created_at: { type: string, format: date-time, nullable: true }
+
+    CreateExportRequest:
+      type: object
+      properties:
+        project_id: { type: string, default: proj_01 }
+        format:
+          type: string
+          enum: [master, stt, tts, rttm, asr_eval, llm_correction]
+          default: master
+        include_statuses:
+          type: array
+          items: { type: string }
+        include_editing_judged: { type: boolean, default: true }
+        exclude_tags:
+          type: array
+          items: { type: string }
+        split_by_file: { type: boolean, default: false }
+        split_seed: { type: integer, default: 42 }
+        separate_synthetic: { type: boolean, default: false }
+        min_snr_db: { type: number, nullable: true }
+        include_audio_clips: { type: boolean, default: false }
+
+    ExportJobResponse:
+      type: object
+      required: [id, project_id, format, schema_version, download_url, filter, manifest]
+      properties:
+        id: { type: string }
+        project_id: { type: string }
+        format: { type: string }
+        schema_version: { type: integer }
+        uri: { type: string, nullable: true }
+        download_url: { type: string }
+        filter: { type: object, additionalProperties: true }
+        manifest: { type: object, additionalProperties: true }
         created_at: { type: string, format: date-time, nullable: true }

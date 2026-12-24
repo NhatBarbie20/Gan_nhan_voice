@@ -71,6 +71,7 @@ interface SegmentItem {
   verdict?: "correct" | "incorrect" | null;
   error_types: string[];
   work_ms: number;
+  audio_metrics?: Record<string, number>;
   model_version?: string | null;
   version: number;
 }
@@ -1220,6 +1221,15 @@ export default function EditorPage() {
                   >
                     <div className="mono" style={{ color: "var(--color-text-muted)", marginBottom: 6 }}>
                       VAD: {formatClock(current.vad_start_ms / 1000)}–{formatClock(current.vad_end_ms / 1000)} · v{current.version}
+                      {typeof current.audio_metrics?.snr_db === "number" && (
+                        <>
+                          <br />
+                          SNR: {current.audio_metrics.snr_db.toFixed(1)} dB
+                          {typeof current.audio_metrics?.peak_dbfs === "number"
+                            ? ` · Peak: ${current.audio_metrics.peak_dbfs.toFixed(1)} dBFS`
+                            : ""}
+                        </>
+                      )}
                     </div>
                     <Link to="/guide#rules" style={{ fontWeight: 600 }}>
                       Xem quy tắc Đỏ/Vàng/Xanh &amp; nút Đúng →

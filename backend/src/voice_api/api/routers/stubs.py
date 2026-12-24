@@ -112,16 +112,6 @@ def submit_review() -> None:
     _not_implemented("POST /reviews")
 
 
-@exports_router.post("")
-def create_export() -> None:
-    _not_implemented("POST /exports")
-
-
-@exports_router.get("/{export_id}")
-def get_export(export_id: str) -> None:
-    _not_implemented(f"GET /exports/{export_id}")
-
-
 @tts_router.post("/eval-sets")
 def create_tts_eval_set() -> None:
     _not_implemented("POST /tts/eval-sets (v1.1)")

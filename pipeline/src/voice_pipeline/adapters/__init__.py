@@ -15,6 +15,7 @@ from .base import (
 from .normalize import FfmpegNormalizeAdapter
 from .vad import (
     SileroVadAdapter,
+    compute_audio_metrics,
     compute_channel_correlation,
     load_pcm16_mono_float32,
     segment_speech_probs,
@@ -32,6 +33,7 @@ __all__ = [
     "ThinklabsSttAdapter",
     "VadAdapter",
     "classify_segment_priority",
+    "compute_audio_metrics",
     "compute_channel_correlation",
     "load_pcm16_mono_float32",
     "segment_speech_probs",

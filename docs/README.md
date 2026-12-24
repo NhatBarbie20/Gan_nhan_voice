@@ -15,6 +15,7 @@ Thư mục `docs/` lưu thiết kế và đặc tả theo cách **incremental** 
 | [contracts/adapter-contract.md](contracts/adapter-contract.md) | Hợp đồng adapter pipeline 6 bước & luật chuẩn hóa văn bản tiếng Việt | Sprint 0 |
 | [contracts/sample-pipeline-output.json](contracts/sample-pipeline-output.json) | JSON mẫu (`aud_0042.wav`) để Người A & C tích hợp song song | Sprint 0 |
 | [design/ui-design-system.md](design/ui-design-system.md) | Hệ thống thiết kế UI, bảng màu, typography, 15 màn hình bám mockup v3, WCAG 2.2 AA & phím tắt | Sprint 0 |
+| [data/export-schema-and-training-guide.md](data/export-schema-and-training-guide.md) | Từ điển cột CSV/JSONL chuẩn `manifest_only_offset_end` & công thức Python cắt/ghép khi train ASR/TTS/Diar/LLM | Mới |
 | [infra/docker-compose-plan.md](infra/docker-compose-plan.md) | Kế hoạch triển khai Docker Compose theo từng giai đoạn (chưa tạo file compose) | Sprint 0 |
 
 ## Quy tắc giải quyết xung đột (`v3 > v1.0`)

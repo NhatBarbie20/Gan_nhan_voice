@@ -33,3 +33,7 @@ frontend/dist/
 *.m4a
 /data/
 /models/
+
+# Tests (tạm thời ignore)
+**/tests/
+/backend/tests

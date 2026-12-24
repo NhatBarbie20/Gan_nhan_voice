@@ -53,6 +53,7 @@ class Segment(Base):
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     superseded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     work_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    audio_metrics: Mapped[dict[str, Any]] = mapped_column(JsonType, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now
