@@ -1,4 +1,4 @@
-# Tài liệu kỹ thuật — VoiceLabel Studio
+# Tài liệu kỹ thuật — ThinkLabel Studio
 
 Thư mục `docs/` lưu thiết kế và đặc tả theo cách **incremental** (tăng dần theo từng increment/sprint). Tài liệu gốc nằm tại root:
 - `Kiến_trúc_hệ_thống_gán_nhãn_dữ_liệu_giọng_nói_STT_v3.docx` (**nguồn chân lý ưu tiên cao nhất**)
@@ -14,8 +14,8 @@ Thư mục `docs/` lưu thiết kế và đặc tả theo cách **incremental** 
 | [contracts/openapi.yaml](contracts/openapi.yaml) | Hợp đồng REST API OpenAPI 3.1 (dùng chung cho Backend & Frontend codegen) | Sprint 0 |
 | [contracts/adapter-contract.md](contracts/adapter-contract.md) | Hợp đồng adapter pipeline 6 bước & luật chuẩn hóa văn bản tiếng Việt | Sprint 0 |
 | [contracts/sample-pipeline-output.json](contracts/sample-pipeline-output.json) | JSON mẫu (`aud_0042.wav`) để Người A & C tích hợp song song | Sprint 0 |
-| [design/ui-design-system.md](design/ui-design-system.md) | Hệ thống thiết kế UI, bảng màu, typography, 15 màn hình bám mockup v3, WCAG 2.2 AA & phím tắt | Sprint 0 |
-| [data/export-schema-and-training-guide.md](data/export-schema-and-training-guide.md) | Từ điển cột CSV/JSONL chuẩn `manifest_only_offset_end` & công thức Python cắt/ghép khi train ASR/TTS/Diar/LLM | Mới |
+| [design/ui-design-system.md](design/ui-design-system.md) | Quy tắc làm Frontend ngắn gọn, design tokens, logo ThinkLabel Studio, bản đồ màn hình mới (`/accounts`, `/files`, `/editor`), WCAG 2.2 AA & phím tắt | Đã cập nhật |
+| [data/export-schema-and-training-guide.md](data/export-schema-and-training-guide.md) | Từ điển 29 cột CSV/JSONL `master`, quy tắc ASR **Gipformer/Zipformer/RNN-T (`4–15s`, giữ noise & nhiều speaker)** & công thức Python cắt/ghép | Đã cập nhật |
 | [infra/docker-compose-plan.md](infra/docker-compose-plan.md) | Kế hoạch triển khai Docker Compose theo từng giai đoạn (chưa tạo file compose) | Sprint 0 |
 
 ## Quy tắc giải quyết xung đột (`v3 > v1.0`)

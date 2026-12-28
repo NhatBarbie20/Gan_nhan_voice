@@ -12,6 +12,7 @@ import {
   QuestionCircleOutlined,
   SettingOutlined,
   SoundOutlined,
+  TeamOutlined,
   UserOutlined,
 } from "@ant-design/icons";
 import {
@@ -42,6 +43,7 @@ interface NavEntry {
   label: ReactNode;
   icon: ReactNode;
   roles: AppRole[];
+  requiresAnyAdmin?: boolean;
 }
 
 interface NavGroup {
@@ -58,7 +60,7 @@ const NAV_GROUPS: NavGroup[] = [
       { key: "/", label: "Dashboard", icon: <DashboardOutlined />, roles: ["super_admin", "admin", "reviewer", "annotator"] },
       {
         key: "/queue",
-        label: "Hàng đợi của tôi",
+        label: "Các đoạn được giao",
         icon: <InboxOutlined />,
         roles: ["super_admin", "admin", "reviewer", "annotator"],
       },
@@ -75,8 +77,8 @@ const NAV_GROUPS: NavGroup[] = [
     key: "manage",
     label: "Quản lý dữ liệu",
     items: [
-      { key: "/projects", label: "Project & Thành viên", icon: <ProjectOutlined />, roles: ["super_admin", "admin"] },
-      { key: "/files", label: "File & Phân công", icon: <FolderOpenOutlined />, roles: ["super_admin", "admin"] },
+      { key: "/projects", label: "Cài đặt Project", icon: <ProjectOutlined />, roles: ["super_admin", "admin"] },
+      { key: "/files", label: "Dữ liệu & Phân đoạn", icon: <FolderOpenOutlined />, roles: ["super_admin", "admin"] },
       { key: "/exports", label: "QA & Export", icon: <ExportOutlined />, roles: ["super_admin", "admin"] },
     ],
   },
@@ -84,7 +86,14 @@ const NAV_GROUPS: NavGroup[] = [
     key: "system",
     label: "Hệ thống",
     items: [
-      { key: "/admin", label: "Quản trị hệ thống", icon: <SettingOutlined />, roles: ["super_admin", "admin"] },
+      {
+        key: "/accounts",
+        label: "Tài khoản & Phân quyền",
+        icon: <TeamOutlined />,
+        roles: ["super_admin", "admin", "reviewer", "annotator"],
+        requiresAnyAdmin: true,
+      },
+      { key: "/admin", label: "Hệ thống & Audit", icon: <SettingOutlined />, roles: ["super_admin", "admin"] },
       { key: "/tts", label: "Tuyển chọn TTS", icon: <SoundOutlined />, roles: ["super_admin", "admin", "reviewer"] },
       { key: "/guide", label: "Hướng dẫn", icon: <BookOutlined />, roles: ["super_admin", "admin", "reviewer", "annotator"] },
     ],
@@ -93,14 +102,22 @@ const NAV_GROUPS: NavGroup[] = [
 
 const ROUTE_TITLES: Record<string, string> = {
   "/": "Dashboard",
-  "/queue": "Hàng đợi của tôi",
+  "/queue": "Các đoạn được giao",
   "/review": "Duyệt chéo",
-  "/projects": "Project & Thành viên",
-  "/files": "File & Phân công",
+  "/projects": "Cài đặt Project",
+  "/files": "Dữ liệu & Phân đoạn",
   "/exports": "QA & Export",
-  "/admin": "Quản trị hệ thống",
+  "/accounts": "Tài khoản & Phân quyền",
+  "/admin": "Hệ thống & Audit",
   "/tts": "Tuyển chọn TTS",
   "/guide": "Hướng dẫn sử dụng",
+};
+
+const ROLE_SHORT_LABELS: Record<string, string> = {
+  super_admin: "Super admin",
+  admin: "Admin",
+  reviewer: "Reviewer",
+  annotator: "Annotator",
 };
 
 const ROLE_TAG_COLOR: Record<AppRole, string> = {
@@ -114,6 +131,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
   const {
     user,
     role,
+    isAnyAdmin,
     activeProjectId,
     setActiveProjectId,
     logout,
@@ -149,7 +167,9 @@ export function AppLayout({ children }: { children: ReactNode }) {
   }, [helpOpen, setHelpOpen]);
 
   const menuItems: MenuProps["items"] = NAV_GROUPS.map((group) => {
-    const filtered = group.items.filter((item) => item.roles.includes(role));
+    const filtered = group.items.filter((item) =>
+      item.requiresAnyAdmin ? isAnyAdmin : item.roles.includes(role),
+    );
     if (filtered.length === 0) return null;
     return {
       type: "group" as const,
@@ -169,7 +189,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
 
   const currentTitle = location.pathname.startsWith("/editor")
     ? "Gán nhãn thoại (Editor)"
-    : ROUTE_TITLES[location.pathname] ?? "VoiceLabel Studio";
+    : ROUTE_TITLES[location.pathname] ?? "ThinkLabel Studio";
 
   const handleChangePassword = async (values: {
     current_password: string;
@@ -229,6 +249,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
   ];
 
   const projects = user?.projects ?? [];
+  const isGlobalPage = location.pathname === "/accounts";
 
   return (
     <Layout style={{ minHeight: "100vh" }}>
@@ -250,14 +271,28 @@ export function AppLayout({ children }: { children: ReactNode }) {
             gap: 10,
             padding: "0 16px",
             borderBottom: "1px solid var(--color-border)",
+            overflow: "hidden",
           }}
         >
-          <AudioOutlined
-            aria-hidden="true"
-            style={{ fontSize: 20, color: "var(--color-primary)" }}
+          <img
+            src="/thinklabel-logo-mark.png"
+            alt=""
+            width={24}
+            height={24}
+            style={{ display: "block", flexShrink: 0 }}
           />
-          <Typography.Text strong style={{ fontSize: 15, fontFamily: "var(--font-heading)" }}>
-            VoiceLabel Studio
+          <Typography.Text
+            strong
+            style={{
+              fontSize: 15,
+              fontFamily: "var(--font-heading)",
+              color: "#273869",
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
+          >
+            ThinkLabel Studio
           </Typography.Text>
         </div>
         <nav aria-label="Điều hướng chính">
@@ -291,7 +326,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
             <Typography.Text strong style={{ fontSize: 14, whiteSpace: "nowrap" }}>
               {currentTitle}
             </Typography.Text>
-            {projects.length > 0 && (
+            {projects.length > 0 && !isGlobalPage && (
               <div className="header-pill">
                 <ProjectOutlined
                   aria-hidden="true"
@@ -313,11 +348,13 @@ export function AppLayout({ children }: { children: ReactNode }) {
                   className="header-pill-select"
                   aria-label="Chọn project làm việc"
                   value={activeProjectId}
-                  style={{ minWidth: 145, maxWidth: 230 }}
+                  style={{ minWidth: 160, maxWidth: 260 }}
                   onChange={setActiveProjectId}
                   options={projects.map((p) => ({
                     value: p.id,
-                    label: p.name,
+                    label: user?.is_super_admin
+                      ? p.name
+                      : `${p.name} · ${ROLE_SHORT_LABELS[p.role] ?? p.role}`,
                   }))}
                 />
               </div>

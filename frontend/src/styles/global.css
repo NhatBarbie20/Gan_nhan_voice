@@ -399,6 +399,170 @@ h4 {
   box-shadow: 0 0 0 2px rgba(8, 145, 178, 0.22);
 }
 
+/* Account multi-project role chips (/accounts) */
+.account-proj-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: #f8fafc;
+  color: var(--color-text);
+  font-family: var(--font-body);
+  font-size: 11.5px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.account-proj-chip:hover {
+  border-color: var(--color-primary);
+}
+
+.account-proj-chip--admin {
+  background: #ecfeff;
+  border-color: #67e8f9;
+  color: #0e7490;
+}
+
+.account-proj-chip--reviewer {
+  background: #fffbeb;
+  border-color: #fcd34d;
+  color: #92400e;
+}
+
+.account-proj-chip--annotator {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+  color: #334155;
+}
+
+.account-proj-chip--empty {
+  border-style: dashed;
+  color: var(--color-text-muted);
+  background: transparent;
+}
+
+.account-proj-name {
+  font-weight: 600;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.account-proj-role {
+  opacity: 0.85;
+  font-weight: 500;
+}
+
+/* Segment-first assignment bar & allocation visualizer (/files) */
+.assign-bar {
+  padding: 10px 14px;
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  border-radius: var(--radius-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.annotator-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.seg-alloc {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 220px;
+}
+
+.seg-alloc--interactive {
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  padding: 4px 6px;
+  margin: -4px -6px;
+  transition: background-color 150ms ease;
+}
+
+.seg-alloc--interactive:hover {
+  background: #f0f9ff;
+}
+
+.seg-bar {
+  display: flex;
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #e2e8f0;
+  gap: 1px;
+}
+
+.seg-bar-piece {
+  display: block;
+  height: 100%;
+  min-width: 4px;
+  transition: opacity 150ms ease;
+}
+
+.seg-bar-piece:hover {
+  opacity: 0.82;
+}
+
+.seg-bar-piece--empty {
+  background: #cbd5e1;
+}
+
+.seg-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.seg-legend-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.seg-legend-chip--unassigned {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  color: #475569;
+}
+
+.seg-expand-panel {
+  background: #f8fafc;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+}
+
+.seg-expand-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
 /* Respect reduced motion preference */
 @media (prefers-reduced-motion: reduce) {
   *,

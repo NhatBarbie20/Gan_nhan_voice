@@ -1,4 +1,4 @@
-import { AudioOutlined, LockOutlined, MailOutlined } from "@ant-design/icons";
+import { LockOutlined, MailOutlined } from "@ant-design/icons";
 import { Alert, Button, Card, Form, Input, Space, Typography } from "antd";
 import { useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
@@ -44,12 +44,15 @@ export default function LoginPage() {
     >
       <Card style={{ width: "100%", maxWidth: 420, borderColor: "var(--color-border)" }}>
         <Space size={10} align="center" style={{ marginBottom: 8 }}>
-          <AudioOutlined
-            aria-hidden="true"
-            style={{ fontSize: 24, color: "var(--color-primary)" }}
+          <img
+            src="/thinklabel-logo-mark.png"
+            alt=""
+            width={28}
+            height={28}
+            style={{ display: "block", flexShrink: 0 }}
           />
-          <Typography.Title level={3} style={{ margin: 0 }}>
-            VoiceLabel Studio
+          <Typography.Title level={3} style={{ margin: 0, color: "#273869" }}>
+            ThinkLabel Studio
           </Typography.Title>
         </Space>
         <Typography.Paragraph type="secondary" style={{ marginBottom: 20 }}>

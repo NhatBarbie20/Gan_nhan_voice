@@ -158,8 +158,33 @@ paths:
       parameters:
         - $ref: '#/components/parameters/UserId'
       responses:
-        '200': { description: Updated }
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserSummary' }
         '403': { $ref: '#/components/responses/Forbidden' }
+
+  /users/{user_id}/projects:
+    put:
+      tags: [users]
+      summary: Phân hoặc cập nhật hàng loạt Project & vai trò cho một tài khoản
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserProjectsUpdateRequest'
+      responses:
+        '200':
+          description: Updated user memberships
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserSummary' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Không tìm thấy user hoặc project }
 
   /models:
     get:
@@ -336,6 +361,62 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/BatchAssignSplitResponse' }
         '400': { description: Dữ liệu không hợp lệ hoặc file chưa có đoạn VAD }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /projects/{project_id}/segments:
+    get:
+      tags: [segments]
+      summary: Danh sách phẳng toàn bộ đoạn VAD trong project (Segment Pool)
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - in: query
+          name: audio_id
+          schema: { type: string }
+        - in: query
+          name: assignee_id
+          schema: { type: string }
+        - in: query
+          name: priority
+          schema: { type: string }
+        - in: query
+          name: work_state
+          schema: { type: string, enum: [todo, done] }
+        - in: query
+          name: q
+          schema: { type: string }
+        - in: query
+          name: limit
+          schema: { type: integer, default: 200 }
+        - in: query
+          name: offset
+          schema: { type: integer, default: 0 }
+      responses:
+        '200':
+          description: Segment pool response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProjectSegmentPoolResponse' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /projects/{project_id}/segments:assign:
+    post:
+      tags: [segments]
+      summary: Giao, chia đều hoặc gỡ phân công theo danh sách segment_ids cụ thể
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchAssignSegmentsRequest'
+      responses:
+        '200':
+          description: Kết quả phân công theo đoạn
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BatchAssignSegmentsResponse' }
+        '400': { description: Dữ liệu không hợp lệ }
         '403': { $ref: '#/components/responses/Forbidden' }
 
   /projects/{project_id}/ingest/dropzone:sync:
@@ -895,7 +976,7 @@ components:
 
     ProjectMemberResponse:
       type: object
-      required: [user_id, email, full_name, role, is_super_admin, active, assigned_files_count]
+      required: [user_id, email, full_name, role, is_super_admin, active, assigned_files_count, assigned_segments_count, done_segments_count, remaining_segments_count]
       properties:
         user_id: { type: string }
         email: { type: string }
@@ -904,6 +985,9 @@ components:
         is_super_admin: { type: boolean }
         active: { type: boolean }
         assigned_files_count: { type: integer }
+        assigned_segments_count: { type: integer, default: 0 }
+        done_segments_count: { type: integer, default: 0 }
+        remaining_segments_count: { type: integer, default: 0 }
 
     ProjectMemberAddRequest:
       type: object
@@ -929,6 +1013,12 @@ components:
         segment_count: { type: integer }
         done_segment_count: { type: integer, default: 0 }
         remaining_segment_count: { type: integer, default: 0 }
+        segment_indices:
+          type: array
+          items: { type: integer }
+        segment_ranges:
+          type: array
+          items: { type: string }
         is_full_file: { type: boolean }
         state: { type: string }
         due_at: { type: string, format: date-time, nullable: true }
@@ -1032,6 +1122,7 @@ components:
       properties:
         id: { type: string }
         audio_id: { type: string }
+        seg_index: { type: integer, default: 0 }
         channel: { type: integer }
         speaker_local: { type: string, nullable: true }
         role: { type: string, nullable: true }
@@ -1045,6 +1136,7 @@ components:
         priority:
           type: string
           enum: [red, yellow, green]
+        is_done: { type: boolean, default: false }
         overlap: { type: boolean }
         tags:
           type: array
@@ -1057,6 +1149,9 @@ components:
         audio_metrics: { type: object, additionalProperties: true }
         asr_text: { type: string, nullable: true }
         llm_text: { type: string, nullable: true }
+        assignee_id: { type: string, nullable: true }
+        assignee_name: { type: string, nullable: true }
+        assignee_email: { type: string, nullable: true }
         current_text: { type: string, nullable: true }
         text_spoken: { type: string, nullable: true }
         words:
@@ -1228,7 +1323,12 @@ components:
         assignee_name: { type: string, nullable: true }
         due_at: { type: string, format: date-time, nullable: true }
         assigned_segment_count: { type: integer, nullable: true }
+        assigned_segment_ranges:
+          type: array
+          items: { type: string }
+        done_segment_count: { type: integer, default: 0 }
         remaining_segment_count: { type: integer, default: 0 }
+        unassigned_segment_count: { type: integer, default: 0 }
         assignments:
           type: array
           items: { $ref: '#/components/schemas/AudioAssignmentSummary' }
@@ -1367,6 +1467,28 @@ components:
         after: { type: object, nullable: true, additionalProperties: true }
         at: { type: string, format: date-time, nullable: true }
 
+    UserProjectMembershipSummary:
+      type: object
+      required: [project_id, project_name, role]
+      properties:
+        project_id: { type: string }
+        project_name: { type: string }
+        role: { type: string }
+
+    UserProjectAssignmentItem:
+      type: object
+      required: [project_id]
+      properties:
+        project_id: { type: string }
+        role: { type: string, enum: [admin, reviewer, annotator], nullable: true }
+
+    UserProjectsUpdateRequest:
+      type: object
+      properties:
+        assignments:
+          type: array
+          items: { $ref: '#/components/schemas/UserProjectAssignmentItem' }
+
     UserSummary:
       type: object
       required: [id, email, full_name, is_super_admin, active]
@@ -1377,6 +1499,74 @@ components:
         is_super_admin: { type: boolean }
         active: { type: boolean }
         created_at: { type: string, format: date-time, nullable: true }
+        memberships:
+          type: array
+          items: { $ref: '#/components/schemas/UserProjectMembershipSummary' }
+
+    ProjectSegmentPoolItem:
+      type: object
+      required: [id, audio_id, audio_name, seg_index, audio_segment_count, channel, start_ms, end_ms, duration_s, priority, status, is_done]
+      properties:
+        id: { type: string }
+        audio_id: { type: string }
+        audio_name: { type: string }
+        seg_index: { type: integer }
+        audio_segment_count: { type: integer }
+        channel: { type: integer }
+        start_ms: { type: integer }
+        end_ms: { type: integer }
+        duration_s: { type: number }
+        priority: { type: string }
+        status: { type: string }
+        is_done: { type: boolean }
+        asr_text: { type: string, nullable: true }
+        current_text: { type: string, nullable: true }
+        assignee_id: { type: string, nullable: true }
+        assignee_name: { type: string, nullable: true }
+        assignee_email: { type: string, nullable: true }
+
+    ProjectSegmentPoolResponse:
+      type: object
+      required: [project_id, total, filtered_total, unassigned_count, assigned_todo_count, done_count, items]
+      properties:
+        project_id: { type: string }
+        total: { type: integer }
+        filtered_total: { type: integer }
+        unassigned_count: { type: integer }
+        assigned_todo_count: { type: integer }
+        done_count: { type: integer }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ProjectSegmentPoolItem' }
+
+    BatchAssignSegmentsRequest:
+      type: object
+      required: [segment_ids]
+      properties:
+        segment_ids:
+          type: array
+          minItems: 1
+          items: { type: string }
+        assignee_ids:
+          type: array
+          items: { type: string }
+        due_at: { type: string, format: date-time, nullable: true }
+
+    BatchAssignSegmentsResponse:
+      type: object
+      required: [project_id, requested_count, assigned_count, unassigned_count, skipped_done_segments, updated_audio_ids, per_assignee]
+      properties:
+        project_id: { type: string }
+        requested_count: { type: integer }
+        assigned_count: { type: integer }
+        unassigned_count: { type: integer }
+        skipped_done_segments: { type: integer }
+        updated_audio_ids:
+          type: array
+          items: { type: string }
+        per_assignee:
+          type: array
+          items: { $ref: '#/components/schemas/AssigneeSplitSummary' }
 
     CreateExportRequest:
       type: object

@@ -27,12 +27,14 @@ import {
 import { apiFetch } from "../api/client";
 import type { components } from "../api/schema";
 import { useRolePreview } from "../context/RolePreviewContext";
+import { getAnnotatorColor, shortDisplayName } from "../utils/annotatorColors";
 
 export type AudioFileDetail = components["schemas"]["AudioFileDetail"];
 export type PipelineJobStatus = components["schemas"]["PipelineJobStatus"];
 
 interface SegmentItem {
   id: string;
+  seg_index?: number;
   channel: number;
   speaker_local?: string | null;
   vad_start_ms: number;
@@ -43,6 +45,9 @@ interface SegmentItem {
   priority: string;
   asr_text?: string | null;
   model_version?: string | null;
+  assignee_id?: string | null;
+  assignee_name?: string | null;
+  assignee_email?: string | null;
 }
 
 const STEP_LABELS: Record<string, string> = {
@@ -374,10 +379,10 @@ export function AudioDetailDrawer({
                   title: "Mốc & Speaker",
                   key: "meta",
                   width: 150,
-                  render: (_, row) => (
+                  render: (_, row, idx) => (
                     <div>
                       <div className="mono" style={{ fontSize: 11, fontWeight: 600 }}>
-                        {formatMsRange(row.start_ms, row.end_ms)}
+                        #{row.seg_index || idx + 1} · {formatMsRange(row.start_ms, row.end_ms)}
                       </div>
                       <Space size={4} style={{ marginTop: 2 }}>
                         <span className={`priority-dot priority-dot--${row.priority}`} aria-hidden="true" />
@@ -387,6 +392,40 @@ export function AudioDetailDrawer({
                       </Space>
                     </div>
                   ),
+                },
+                {
+                  title: "Phụ trách",
+                  key: "assignee",
+                  width: 110,
+                  render: (_, row) => {
+                    if (!row.assignee_id) {
+                      return (
+                        <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
+                          Chưa giao
+                        </Typography.Text>
+                      );
+                    }
+                    const palette = getAnnotatorColor(row.assignee_id);
+                    return (
+                      <Tooltip title={`${row.assignee_name} (${row.assignee_email ?? ""})`}>
+                        <span
+                          className="seg-legend-chip"
+                          style={{
+                            background: palette.bg,
+                            borderColor: palette.border,
+                            color: palette.text,
+                          }}
+                        >
+                          <span
+                            className="annotator-dot"
+                            style={{ background: palette.dot }}
+                            aria-hidden="true"
+                          />
+                          <span>{shortDisplayName(row.assignee_name, row.assignee_email)}</span>
+                        </span>
+                      </Tooltip>
+                    );
+                  },
                 },
                 {
                   title: "Transcript ASR thật (Thinklabs STT v1)",

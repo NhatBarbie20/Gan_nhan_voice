@@ -41,6 +41,7 @@ import {
   SPEAKER_ROLE_OPTIONS,
 } from "../constants/labeling";
 import { useRolePreview } from "../context/RolePreviewContext";
+import { formatTimeVN } from "../utils/datetime";
 import { diffTranscriptWords } from "../utils/wordDiff";
 
 type AudioFileDetail = components["schemas"]["AudioFileDetail"];
@@ -49,6 +50,7 @@ type AudioMediaResponse = components["schemas"]["AudioMediaResponse"];
 interface SegmentItem {
   id: string;
   audio_id: string;
+  seg_index?: number;
   channel: number;
   speaker_local?: string | null;
   role?: string | null;
@@ -86,6 +88,10 @@ function formatClock(sec: number): string {
   const s = Math.floor(safe % 60);
   const d = Math.floor((safe % 1) * 10);
   return `${m}:${String(s).padStart(2, "0")}.${d}`;
+}
+
+function getSegNumber(seg: SegmentItem, fallbackIndex: number): number {
+  return seg.seg_index && seg.seg_index > 0 ? seg.seg_index : fallbackIndex + 1;
 }
 
 function getSegBadge(seg: SegmentItem): { label: string; color: string } {
@@ -352,13 +358,14 @@ export default function EditorPage() {
         }),
       }),
     onSuccess: async (_updated, vars) => {
-      const stamp = new Date().toTimeString().slice(0, 8);
+      const stamp = formatTimeVN(new Date());
       setLastSaved(`Đã lưu ${stamp}`);
+      const segNum = getSegNumber(vars.seg, currentIdx);
       notify(
         vars.verdict === "correct" ? "success" : "warning",
         vars.verdict === "correct"
-          ? `Đoạn #${currentIdx + 1}: đã chấm Đúng (quy tắc v3).`
-          : `Đoạn #${currentIdx + 1}: đã lưu bản sửa & chấm Sai ASR.`,
+          ? `Đoạn #${segNum}: đã chấm Đúng (quy tắc v3).`
+          : `Đoạn #${segNum}: đã lưu bản sửa & chấm Sai ASR.`,
       );
       await invalidateAll();
       advanceNext(segments, vars.seg.id);
@@ -376,7 +383,7 @@ export default function EditorPage() {
         }),
       }),
     onSuccess: async () => {
-      const stamp = new Date().toTimeString().slice(0, 8);
+      const stamp = formatTimeVN(new Date());
       setLastSaved(`Đã lưu bản sửa ${stamp}`);
       notify("info", `Đã lưu transcript (${stamp})`);
       await invalidateAll();
@@ -396,7 +403,7 @@ export default function EditorPage() {
         body: JSON.stringify({ ...vars.patch, version: vars.seg.version }),
       }),
     onSuccess: async (_updated, vars) => {
-      const stamp = new Date().toTimeString().slice(0, 8);
+      const stamp = formatTimeVN(new Date());
       setLastSaved(`Đã cập nhật ${stamp}`);
       if (vars.successMsg) notify("info", vars.successMsg);
       await invalidateAll();
@@ -454,7 +461,7 @@ export default function EditorPage() {
       seg: current,
       patch: { status: "discarded" },
       advance: true,
-      successMsg: `Đã loại bỏ đoạn #${currentIdx + 1}.`,
+      successMsg: `Đã loại bỏ đoạn #${getSegNumber(current, currentIdx)}.`,
     });
   }, [current, currentIdx, patchSegmentMutation]);
 
@@ -760,7 +767,10 @@ export default function EditorPage() {
               />
               <div style={{ display: "grid", gap: 6, maxHeight: 520, overflowY: "auto" }}>
                 {visibleSegments.map((seg) => {
-                  const realIdx = segments.findIndex((s) => s.id === seg.id) + 1;
+                  const segNum = getSegNumber(
+                    seg,
+                    segments.findIndex((s) => s.id === seg.id),
+                  );
                   const active = seg.id === current?.id;
                   const badge = getSegBadge(seg);
                   return (
@@ -783,7 +793,7 @@ export default function EditorPage() {
                       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                         <span className={`priority-dot priority-dot--${seg.priority}`} aria-hidden="true" />
                         <span className="mono" style={{ fontWeight: 600, fontSize: 12 }}>
-                          #{realIdx} · {formatClock(seg.start_ms / 1000)}–{formatClock(seg.end_ms / 1000)}
+                          #{segNum} · {formatClock(seg.start_ms / 1000)}–{formatClock(seg.end_ms / 1000)}
                         </span>
                         <Tag color={badge.color} style={{ marginLeft: "auto", marginInlineEnd: 0, fontSize: 11 }}>
                           {badge.label}
@@ -1156,7 +1166,7 @@ export default function EditorPage() {
                     }}
                   >
                     <div className="mono" style={{ color: "var(--color-text-muted)", marginBottom: 6 }}>
-                      {formatClock(current.start_ms / 1000)}–{formatClock(current.end_ms / 1000)} · v{current.version}
+                      #{getSegNumber(current, currentIdx)} · {formatClock(current.start_ms / 1000)}–{formatClock(current.end_ms / 1000)} · v{current.version}
                       {typeof current.audio_metrics?.snr_db === "number" && (
                         <>
                           <br />

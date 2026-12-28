@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -31,11 +31,12 @@ from voice_api.core.security import (
     hash_password,
     verify_password,
 )
-from voice_api.db.base import generate_id
+from voice_api.db.base import ensure_utc, generate_id
 from voice_api.db.models import (
     AudioFile,
     AuditLog,
     Project,
+    Segment,
     Task,
     User,
     UserProjectRole,
@@ -47,7 +48,11 @@ from voice_api.services.ingest import (
     classify_audio_segments_done,
 )
 from voice_api.services.storage import MinioStorageService, get_storage_service
-from voice_api.services.workspace import AuditLogEntry, UserSummary
+from voice_api.services.workspace import (
+    AuditLogEntry,
+    UserProjectMembershipSummary,
+    UserSummary,
+)
 
 router = APIRouter(tags=["auth"])
 
@@ -92,12 +97,27 @@ class TokenResponse(BaseModel):
     user: MeResponse
 
 
+class UserProjectAssignInitialItem(BaseModel):
+    project_id: str = Field(min_length=1)
+    role: ProjectRoleLiteral = "annotator"
+
+
+class UserProjectAssignmentItem(BaseModel):
+    project_id: str = Field(min_length=1)
+    role: ProjectRoleLiteral | None = None
+
+
+class UserProjectsUpdateRequest(BaseModel):
+    assignments: list[UserProjectAssignmentItem] = Field(default_factory=list)
+
+
 class UserCreateRequest(BaseModel):
     email: str = Field(min_length=3)
     full_name: str = ""
     password: str = Field(min_length=6)
     is_super_admin: bool = False
     active: bool = True
+    project_roles: list[UserProjectAssignInitialItem] = Field(default_factory=list)
 
 
 class UserUpdateRequest(BaseModel):
@@ -122,6 +142,9 @@ class ProjectMemberResponse(BaseModel):
     is_super_admin: bool
     active: bool
     assigned_files_count: int = 0
+    assigned_segments_count: int = 0
+    done_segments_count: int = 0
+    remaining_segments_count: int = 0
 
 
 class ProjectMemberAddRequest(BaseModel):
@@ -159,6 +182,22 @@ class BatchAssignSplitResponse(BaseModel):
     moved_segments: int = 0
     per_assignee: list[AssigneeSplitSummary] = Field(default_factory=list)
     files: list[AudioFileDetailResponse] = Field(default_factory=list)
+
+
+class BatchAssignSegmentsRequest(BaseModel):
+    segment_ids: list[str] = Field(min_length=1)
+    assignee_ids: list[str] = Field(default_factory=list)
+    due_at: datetime | None = None
+
+
+class BatchAssignSegmentsResponse(BaseModel):
+    project_id: str
+    requested_count: int
+    assigned_count: int
+    unassigned_count: int = 0
+    skipped_done_segments: int = 0
+    updated_audio_ids: list[str] = Field(default_factory=list)
+    per_assignee: list[AssigneeSplitSummary] = Field(default_factory=list)
 
 
 def _build_me_response(db: Session, user: User) -> MeResponse:
@@ -215,14 +254,64 @@ def _slugify_project_id(name: str) -> str:
     return f"{base}_{generate_id()[:6]}"
 
 
-def _to_user_summary(u: User) -> UserSummary:
+def _load_users_memberships(
+    db: Session,
+    user_ids: list[str],
+    allowed_project_ids: set[str] | None = None,
+) -> dict[str, list[UserProjectMembershipSummary]]:
+    result: dict[str, list[UserProjectMembershipSummary]] = {uid: [] for uid in user_ids}
+    if not user_ids:
+        return result
+    if allowed_project_ids is not None and not allowed_project_ids:
+        return result
+
+    stmt = (
+        select(UserProjectRole, Project)
+        .join(Project, Project.id == UserProjectRole.project_id)
+        .where(UserProjectRole.user_id.in_(user_ids))
+        .order_by(Project.created_at.asc(), Project.name.asc())
+    )
+    if allowed_project_ids is not None:
+        stmt = stmt.where(UserProjectRole.project_id.in_(list(allowed_project_ids)))
+    for upr, proj in db.execute(stmt).all():
+        result.setdefault(upr.user_id, []).append(
+            UserProjectMembershipSummary(
+                project_id=proj.id,
+                project_name=proj.name,
+                role=upr.role,
+            )
+        )
+    return result
+
+
+def _actor_admin_project_scope(db: Session, actor: User) -> set[str] | None:
+    if actor.is_super_admin:
+        return None
+    rows = (
+        db.execute(
+            select(UserProjectRole.project_id).where(
+                UserProjectRole.user_id == actor.id,
+                UserProjectRole.role == "admin",
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return set(rows)
+
+
+def _to_user_summary(
+    u: User,
+    memberships: list[UserProjectMembershipSummary] | None = None,
+) -> UserSummary:
     return UserSummary(
         id=u.id,
         email=u.email,
         full_name=u.full_name,
         is_super_admin=u.is_super_admin,
         active=u.active,
-        created_at=u.created_at,
+        created_at=ensure_utc(u.created_at),
+        memberships=memberships or [],
     )
 
 
@@ -321,21 +410,23 @@ def change_password(
 @router.get(
     "/users",
     response_model=list[UserSummary],
-    summary="Danh sách tài khoản (Super admin / Admin project)",
+    summary="Danh sách tài khoản kèm vai trò ở từng project (Super admin / Admin project)",
 )
 def list_users(
-    _actor: User = Depends(require_any_admin),  # noqa: B008
+    actor: User = Depends(require_any_admin),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> list[UserSummary]:
     rows = db.execute(select(User).order_by(User.created_at.desc())).scalars().all()
-    return [_to_user_summary(u) for u in rows]
+    scope = _actor_admin_project_scope(db, actor)
+    memberships_map = _load_users_memberships(db, [u.id for u in rows], allowed_project_ids=scope)
+    return [_to_user_summary(u, memberships_map.get(u.id, [])) for u in rows]
 
 
 @router.post(
     "/users",
     response_model=UserSummary,
     status_code=status.HTTP_201_CREATED,
-    summary="Tạo tài khoản mới (Super admin)",
+    summary="Tạo tài khoản mới kèm tùy chọn phân vào nhiều project (Super admin)",
 )
 def create_user(
     body: UserCreateRequest,
@@ -348,6 +439,25 @@ def create_user(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Email đã tồn tại: {email}",
         )
+
+    dedup_roles: dict[str, ProjectRoleLiteral] = {}
+    if not body.is_super_admin:
+        for item in body.project_roles:
+            dedup_roles[item.project_id] = item.role
+    if dedup_roles:
+        existing_projs = {
+            p.id
+            for p in db.execute(select(Project).where(Project.id.in_(list(dedup_roles.keys()))))
+            .scalars()
+            .all()
+        }
+        missing = [pid for pid in dedup_roles if pid not in existing_projs]
+        if missing:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Project không tồn tại: {', '.join(missing)}",
+            )
+
     user = User(
         email=email,
         full_name=(body.full_name or email.split("@", 1)[0]).strip(),
@@ -364,11 +474,28 @@ def create_user(
             entity="user",
             entity_id=user.id,
             action="create",
-            after={"email": user.email, "is_super_admin": user.is_super_admin},
+            after={
+                "email": user.email,
+                "is_super_admin": user.is_super_admin,
+                "project_roles": dedup_roles,
+            },
         )
     )
+    for proj_id, proj_role in dedup_roles.items():
+        db.add(UserProjectRole(user_id=user.id, project_id=proj_id, role=proj_role))
+        db.add(
+            AuditLog(
+                user_id=actor.id,
+                project_id=proj_id,
+                entity="project_member",
+                entity_id=user.id,
+                action="member_add",
+                after={"email": user.email, "role": proj_role},
+            )
+        )
     db.commit()
-    return _to_user_summary(user)
+    memberships = _load_users_memberships(db, [user.id]).get(user.id, [])
+    return _to_user_summary(user, memberships)
 
 
 @router.patch(
@@ -418,7 +545,97 @@ def update_user(
         )
     )
     db.commit()
-    return _to_user_summary(user)
+    memberships = _load_users_memberships(db, [user.id]).get(user.id, [])
+    return _to_user_summary(user, memberships)
+
+
+@router.put(
+    "/users/{user_id}/projects",
+    response_model=UserSummary,
+    summary="Phân hoặc cập nhật hàng loạt Project & vai trò cho một tài khoản",
+)
+def update_user_projects(
+    user_id: str,
+    body: UserProjectsUpdateRequest,
+    actor: User = Depends(require_any_admin),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> UserSummary:
+    target = db.get(User, user_id)
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy user.")
+
+    dedup: dict[str, ProjectRoleLiteral | None] = {}
+    for item in body.assignments:
+        dedup[item.project_id] = item.role
+
+    for proj_id, desired_role in dedup.items():
+        actor_role = require_project_roles(db, actor, proj_id, ADMIN_ROLES)
+        existing = (
+            db.execute(
+                select(UserProjectRole).where(
+                    UserProjectRole.user_id == target.id,
+                    UserProjectRole.project_id == proj_id,
+                )
+            ).scalar_one_or_none()
+        )
+        if actor_role != "super_admin":
+            if desired_role == "admin":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Chỉ Super admin mới có quyền gán vai trò Admin project.",
+                )
+            if existing is not None and existing.role == "admin":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Chỉ Super admin mới có quyền thay đổi hoặc gỡ Admin project.",
+                )
+
+        if desired_role is None:
+            if existing is not None:
+                db.delete(existing)
+                db.add(
+                    AuditLog(
+                        user_id=actor.id,
+                        project_id=proj_id,
+                        entity="project_member",
+                        entity_id=target.id,
+                        action="member_remove",
+                        before={"email": target.email, "role": existing.role},
+                    )
+                )
+        elif existing is None:
+            db.add(UserProjectRole(user_id=target.id, project_id=proj_id, role=desired_role))
+            db.add(
+                AuditLog(
+                    user_id=actor.id,
+                    project_id=proj_id,
+                    entity="project_member",
+                    entity_id=target.id,
+                    action="member_add",
+                    after={"email": target.email, "role": desired_role},
+                )
+            )
+        elif existing.role != desired_role:
+            before_role = existing.role
+            existing.role = desired_role
+            db.add(
+                AuditLog(
+                    user_id=actor.id,
+                    project_id=proj_id,
+                    entity="project_member",
+                    entity_id=target.id,
+                    action="member_role_update",
+                    before={"email": target.email, "role": before_role},
+                    after={"email": target.email, "role": desired_role},
+                )
+            )
+
+    db.commit()
+    scope = _actor_admin_project_scope(db, actor)
+    memberships = _load_users_memberships(db, [target.id], allowed_project_ids=scope).get(
+        target.id, []
+    )
+    return _to_user_summary(target, memberships)
 
 
 @router.post(
@@ -513,22 +730,45 @@ def list_members(
             .order_by(User.email.asc())
         ).all()
     )
+    audios_in_proj = (
+        db.execute(select(AudioFile).where(AudioFile.project_id == project_id)).scalars().all()
+    )
+    audio_ids = [a.id for a in audios_in_proj]
+    segs_by_audio, done_seg_ids = classify_audio_segments_done(db, audio_ids)
+    tasks_in_proj = (
+        db.execute(
+            select(Task).where(Task.project_id == project_id, Task.type == "annotate")
+        )
+        .scalars()
+        .all()
+    )
+    tasks_by_audio: dict[str, list[Task]] = {aid: [] for aid in audio_ids}
     assigned_by_user: dict[str, set[str]] = {}
-    for aid, uid in db.execute(
-        select(AudioFile.id, AudioFile.assignee_id).where(
-            AudioFile.project_id == project_id, AudioFile.assignee_id.is_not(None)
-        )
-    ).all():
-        if uid:
-            assigned_by_user.setdefault(uid, set()).add(aid)
-    for aid, uid in db.execute(
-        select(Task.audio_id, Task.assignee_id).where(
-            Task.project_id == project_id,
-            Task.type == "annotate",
-            Task.state != "done",
-        )
-    ).all():
-        assigned_by_user.setdefault(uid, set()).add(aid)
+    seg_owner: dict[str, str] = {}
+    for t in tasks_in_proj:
+        tasks_by_audio.setdefault(t.audio_id, []).append(t)
+        if t.state != "done":
+            assigned_by_user.setdefault(t.assignee_id, set()).add(t.audio_id)
+        t_sids = list(t.segment_ids or [])
+        if t_sids:
+            for sid in t_sids:
+                seg_owner[sid] = t.assignee_id
+        else:
+            for s in segs_by_audio.get(t.audio_id, []):
+                seg_owner.setdefault(s.id, t.assignee_id)
+    for a in audios_in_proj:
+        if a.assignee_id:
+            assigned_by_user.setdefault(a.assignee_id, set()).add(a.id)
+            if not tasks_by_audio.get(a.id):
+                for s in segs_by_audio.get(a.id, []):
+                    seg_owner.setdefault(s.id, a.assignee_id)
+
+    seg_total_by_user: dict[str, int] = {}
+    seg_done_by_user: dict[str, int] = {}
+    for sid, uid in seg_owner.items():
+        seg_total_by_user[uid] = seg_total_by_user.get(uid, 0) + 1
+        if sid in done_seg_ids:
+            seg_done_by_user[uid] = seg_done_by_user.get(uid, 0) + 1
 
     return [
         ProjectMemberResponse(
@@ -539,6 +779,11 @@ def list_members(
             is_super_admin=user.is_super_admin,
             active=user.active,
             assigned_files_count=len(assigned_by_user.get(user.id, set())),
+            assigned_segments_count=seg_total_by_user.get(user.id, 0),
+            done_segments_count=seg_done_by_user.get(user.id, 0),
+            remaining_segments_count=max(
+                0, seg_total_by_user.get(user.id, 0) - seg_done_by_user.get(user.id, 0)
+            ),
         )
         for upr, user in rows
     ]
@@ -937,13 +1182,14 @@ def assign_split_audio(
             )
             audio.assignee_id = uid
             audio.due_at = body.due_at if body.due_at is not None else audio.due_at
+            explicit_seg_ids = [s.id for s in segs_by_audio.get(audio.id, [])]
             db.add(
                 Task(
                     project_id=project_id,
                     audio_id=audio.id,
                     assignee_id=uid,
                     type="annotate",
-                    segment_ids=[],
+                    segment_ids=explicit_seg_ids,
                     due_at=audio.due_at,
                     state="todo",
                 )
@@ -1161,6 +1407,222 @@ def assign_split_audio(
     )
 
 
+@router.post(
+    "/projects/{project_id}/segments:assign",
+    response_model=BatchAssignSegmentsResponse,
+    summary="Giao, chia đều hoặc gỡ phân công theo danh sách segment_ids cụ thể",
+)
+def assign_segments(
+    project_id: str,
+    body: BatchAssignSegmentsRequest,
+    current_user: User = Depends(get_current_user),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> BatchAssignSegmentsResponse:
+    require_project_roles(db, current_user, project_id, ADMIN_ROLES)
+
+    req_seg_ids = list(dict.fromkeys(sid for sid in body.segment_ids if sid))
+    assignee_ids = list(dict.fromkeys(uid for uid in body.assignee_ids if uid))
+    if not req_seg_ids:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Danh sách đoạn cần phân công đang trống.",
+        )
+
+    target_users: dict[str, User] = {}
+    for uid in assignee_ids:
+        target = db.get(User, uid)
+        if target is None or not target.active:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Người được giao ({uid}) không tồn tại hoặc đã bị khóa.",
+            )
+        if resolve_project_role(db, target, project_id) is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"{target.email} chưa là thành viên của project {project_id}.",
+            )
+        target_users[uid] = target
+
+    matched_rows = db.execute(
+        select(Segment, AudioFile)
+        .join(AudioFile, AudioFile.id == Segment.audio_id)
+        .where(
+            AudioFile.project_id == project_id,
+            Segment.superseded.is_(False),
+            Segment.id.in_(req_seg_ids),
+        )
+    ).all()
+    if not matched_rows:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Không tìm thấy đoạn hợp lệ nào thuộc project này.",
+        )
+
+    audio_map: dict[str, AudioFile] = {}
+    for _seg, audio in matched_rows:
+        audio_map[audio.id] = audio
+    epoch = datetime.min.replace(tzinfo=UTC)
+    audios = sorted(
+        audio_map.values(),
+        key=lambda a: (ensure_utc(a.created_at) or epoch, a.id),
+    )
+    affected_audio_ids = [a.id for a in audios]
+    selected_seg_set = {seg.id for seg, _a in matched_rows}
+
+    segs_by_audio, done_seg_ids = classify_audio_segments_done(db, affected_audio_ids)
+    seg_order: dict[str, tuple[int, int, str]] = {}
+    for a_idx, a in enumerate(audios):
+        for s_idx, s in enumerate(segs_by_audio.get(a.id, [])):
+            seg_order[s.id] = (a_idx, s_idx, s.id)
+
+    # Load existing annotate tasks and expand legacy segment_ids=[] into explicit ownership.
+    existing_tasks = (
+        db.execute(
+            select(Task)
+            .where(Task.audio_id.in_(affected_audio_ids), Task.type == "annotate")
+            .order_by(Task.created_at.asc(), Task.id.asc())
+        )
+        .scalars()
+        .all()
+    )
+    tasks_by_audio: dict[str, list[Task]] = {aid: [] for aid in affected_audio_ids}
+    owner_of_seg: dict[str, str] = {}
+    for t in existing_tasks:
+        tasks_by_audio.setdefault(t.audio_id, []).append(t)
+        t_sids = list(t.segment_ids or [])
+        if t_sids:
+            for sid in t_sids:
+                owner_of_seg[sid] = t.assignee_id
+        else:
+            for s in segs_by_audio.get(t.audio_id, []):
+                owner_of_seg.setdefault(s.id, t.assignee_id)
+    for a in audios:
+        if a.assignee_id and not tasks_by_audio.get(a.id):
+            for s in segs_by_audio.get(a.id, []):
+                owner_of_seg.setdefault(s.id, a.assignee_id)
+
+    ordered_selected = sorted(
+        (sid for sid in selected_seg_set if sid in seg_order),
+        key=lambda sid: seg_order[sid],
+    )
+    skipped_done = 0
+    editable_seg_ids: list[str] = []
+    for sid in ordered_selected:
+        if sid in done_seg_ids:
+            skipped_done += 1
+        else:
+            editable_seg_ids.append(sid)
+
+    assigned_count = 0
+    unassigned_count = 0
+    assigned_by_user: dict[str, int] = {uid: 0 for uid in assignee_ids}
+    if len(assignee_ids) == 0:
+        for sid in editable_seg_ids:
+            owner_of_seg.pop(sid, None)
+        unassigned_count = len(editable_seg_ids)
+    else:
+        k = len(assignee_ids)
+        base, rem = divmod(len(editable_seg_ids), k)
+        cursor = 0
+        for idx, uid in enumerate(assignee_ids):
+            take = base + (1 if idx < rem else 0)
+            chunk = editable_seg_ids[cursor : cursor + take]
+            cursor += take
+            for sid in chunk:
+                owner_of_seg[sid] = uid
+            assigned_by_user[uid] = len(chunk)
+        assigned_count = len(editable_seg_ids)
+
+    user_total_files: dict[str, set[str]] = {uid: set() for uid in assignee_ids}
+    user_total_segs: dict[str, int] = {uid: 0 for uid in assignee_ids}
+    user_done_segs: dict[str, int] = {uid: 0 for uid in assignee_ids}
+    user_rem_segs: dict[str, int] = {uid: 0 for uid in assignee_ids}
+
+    for audio in audios:
+        audio_segs = segs_by_audio.get(audio.id, [])
+        db.execute(
+            delete(Task).where(
+                Task.audio_id == audio.id,
+                Task.type == "annotate",
+            )
+        )
+        per_user_sids: dict[str, list[str]] = {}
+        for s in audio_segs:
+            uid = owner_of_seg.get(s.id)
+            if uid:
+                per_user_sids.setdefault(uid, []).append(s.id)
+
+        audio_due = body.due_at if body.due_at is not None else audio.due_at
+        if body.due_at is not None:
+            audio.due_at = body.due_at
+
+        breakdown: dict[str, dict[str, int]] = {}
+        for uid, sids in sorted(per_user_sids.items()):
+            ordered = sorted(sids, key=lambda sid: seg_order[sid])
+            done_cnt = sum(1 for sid in ordered if sid in done_seg_ids)
+            rem_cnt = len(ordered) - done_cnt
+            db.add(
+                Task(
+                    project_id=project_id,
+                    audio_id=audio.id,
+                    assignee_id=uid,
+                    type="annotate",
+                    segment_ids=ordered,
+                    due_at=audio_due,
+                    state="done" if rem_cnt == 0 else "todo",
+                )
+            )
+            breakdown[uid] = {"total": len(ordered), "done": done_cnt, "rem": rem_cnt}
+            if uid in user_total_segs:
+                user_total_files[uid].add(audio.id)
+                user_total_segs[uid] += len(ordered)
+                user_done_segs[uid] += done_cnt
+                user_rem_segs[uid] += rem_cnt
+
+        all_owned = len(per_user_sids) == 1 and sum(
+            len(v) for v in per_user_sids.values()
+        ) == len(audio_segs)
+        audio.assignee_id = next(iter(per_user_sids)) if all_owned else None
+
+        db.add(
+            AuditLog(
+                user_id=current_user.id,
+                project_id=project_id,
+                entity="audio_file",
+                entity_id=audio.id,
+                action="assign_segments",
+                after={
+                    "selected_count": sum(1 for s in audio_segs if s.id in selected_seg_set),
+                    "assignee_ids": assignee_ids,
+                    "skipped_done_segments": skipped_done,
+                    "breakdown": breakdown,
+                    "due_at": audio_due.isoformat() if audio_due else None,
+                },
+            )
+        )
+
+    db.commit()
+    return BatchAssignSegmentsResponse(
+        project_id=project_id,
+        requested_count=len(ordered_selected),
+        assigned_count=assigned_count,
+        unassigned_count=unassigned_count,
+        skipped_done_segments=skipped_done,
+        updated_audio_ids=affected_audio_ids,
+        per_assignee=[
+            AssigneeSplitSummary(
+                assignee_id=uid,
+                assignee_name=target_users[uid].full_name or target_users[uid].email,
+                segment_count=assigned_by_user[uid],
+                done_segment_count=user_done_segs[uid],
+                remaining_segment_count=user_rem_segs[uid],
+                file_count=len(user_total_files[uid]),
+            )
+            for uid in assignee_ids
+        ],
+    )
+
+
 @router.get(
     "/me/queue",
     response_model=list[AudioFileDetailResponse],
@@ -1219,7 +1681,7 @@ def my_history(
             action=r.action,
             before=r.before,
             after=r.after,
-            at=r.at,
+            at=ensure_utc(r.at),
         )
         for r in rows
     ]

@@ -1,4 +1,4 @@
-import { DeleteOutlined, PlusOutlined, SaveOutlined, UserAddOutlined } from "@ant-design/icons";
+import { DeleteOutlined, PlusOutlined, SaveOutlined, TeamOutlined, UserAddOutlined } from "@ant-design/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
@@ -22,6 +22,7 @@ import {
   Tag,
 } from "antd";
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 
 import { apiFetch } from "../api/client";
 import type { components } from "../api/schema";
@@ -35,6 +36,7 @@ type UserSummary = components["schemas"]["UserSummary"];
 export default function ProjectsPage() {
   const { activeProjectId, setActiveProjectId, role, refreshMe, notify } = useAuth();
   const isSuperAdmin = role === "super_admin";
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
 
   const [purposes, setPurposes] = useState<string[]>(["stt", "diar"]);
@@ -226,44 +228,49 @@ export default function ProjectsPage() {
               label: `Thành viên (${membersQuery.data?.length ?? 0})`,
               children: (
                 <Space direction="vertical" size={12} style={{ width: "100%" }}>
-                  <Space wrap size={8}>
-                    <Select
-                      placeholder="Chọn tài khoản..."
-                      style={{ minWidth: 260 }}
-                      value={selectedUserId}
-                      onChange={setSelectedUserId}
-                      showSearch
-                      optionFilterProp="label"
-                      options={(usersQuery.data ?? [])
-                        .filter((u) => u.active)
-                        .map((u) => ({
-                          value: u.id,
-                          label: `${u.full_name || u.email} (${u.email})`,
-                        }))}
-                    />
-                    <Select
-                      value={selectedRole}
-                      onChange={setSelectedRole}
-                      style={{ width: 150 }}
-                      options={[
-                        { value: "annotator", label: "Annotator" },
-                        { value: "reviewer", label: "Reviewer" },
-                        ...(isSuperAdmin ? [{ value: "admin", label: "Admin project" }] : []),
-                      ]}
-                    />
-                    <Button
-                      type="primary"
-                      icon={<UserAddOutlined />}
-                      disabled={!selectedUserId}
-                      loading={addMemberMutation.isPending}
-                      onClick={() => {
-                        if (!selectedUserId) return;
-                        addMemberMutation.mutate({ user_id: selectedUserId, role: selectedRole });
-                      }}
-                    >
-                      Thêm / Cập nhật
+                  <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+                    <Space wrap size={8}>
+                      <Select
+                        placeholder="Chọn tài khoản..."
+                        style={{ minWidth: 260 }}
+                        value={selectedUserId}
+                        onChange={setSelectedUserId}
+                        showSearch
+                        optionFilterProp="label"
+                        options={(usersQuery.data ?? [])
+                          .filter((u) => u.active)
+                          .map((u) => ({
+                            value: u.id,
+                            label: `${u.full_name || u.email} (${u.email})`,
+                          }))}
+                      />
+                      <Select
+                        value={selectedRole}
+                        onChange={setSelectedRole}
+                        style={{ width: 150 }}
+                        options={[
+                          { value: "annotator", label: "Annotator" },
+                          { value: "reviewer", label: "Reviewer" },
+                          ...(isSuperAdmin ? [{ value: "admin", label: "Admin project" }] : []),
+                        ]}
+                      />
+                      <Button
+                        type="primary"
+                        icon={<UserAddOutlined />}
+                        disabled={!selectedUserId}
+                        loading={addMemberMutation.isPending}
+                        onClick={() => {
+                          if (!selectedUserId) return;
+                          addMemberMutation.mutate({ user_id: selectedUserId, role: selectedRole });
+                        }}
+                      >
+                        Thêm / Cập nhật
+                      </Button>
+                    </Space>
+                    <Button icon={<TeamOutlined />} onClick={() => navigate("/accounts")}>
+                      Quản lý tài khoản &amp; phân đa project
                     </Button>
-                  </Space>
+                  </div>
 
                   <Table
                     size="small"
@@ -296,11 +303,15 @@ export default function ProjectsPage() {
                         ),
                       },
                       {
-                        title: "Số file",
-                        dataIndex: "assigned_files_count",
-                        key: "assigned_files_count",
+                        title: "Đoạn còn / tổng",
+                        key: "segments_load",
                         align: "right",
-                        width: 100,
+                        width: 140,
+                        render: (_, row) => (
+                          <span className="mono" style={{ fontSize: 12.5 }}>
+                            {row.remaining_segments_count ?? 0} / {row.assigned_segments_count ?? 0} đoạn
+                          </span>
+                        ),
                       },
                       {
                         title: "",

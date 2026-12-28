@@ -45,6 +45,7 @@ Cấp file chứa `overlap_regions: [{ start_ms, end_ms, speakers: ["SPK_1", "SP
 - **Video (Extract-only)**: `.mp4`, `.mov`, `.mkv`, `.webm`, `.avi`, `.m4v`, `.ts`, `.3gp`
 - Bước `normalize` (`FfmpegNormalizeAdapter`) dùng `ffmpeg -vn` để **tách audio gốc lossless (FLAC cho TTS v1.1)** + **WAV 16 kHz mono/stereo (cho VAD/ASR)** + peaks JSON; **không copy nhân đôi file video nặng vào bucket `audio`**.
 - Tự động bỏ qua file ẩn (`.`), file tạm (`.part`, `.tmp`, `.crdownload`, `.partial`) và file rỗng `0 byte`.
+- **Quy tắc dữ liệu ASR (`Gipformer / Zipformer / RNN-T`, `Thinklabs STT v1`):** *sweetspot* **`4–15 giây`**, chấp nhận noise tự nhiên và nhiều người nói (chỉ bỏ `"không nghe rõ"` / PII) — xem chi tiết tại [../data/export-schema-and-training-guide.md](../data/export-schema-and-training-guide.md).
 
 ## 5. Hợp đồng bộ chuẩn hóa văn bản tiếng Việt (`vn_voice_shared.text_norm`)
 - Chuyển Unicode về **NFC**, lowercase, bỏ dấu câu, gộp khoảng trắng thừa.

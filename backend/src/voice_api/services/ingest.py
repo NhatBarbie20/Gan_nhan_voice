@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import shutil
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import unquote_plus
@@ -15,6 +14,7 @@ from sqlalchemy.orm import Session
 from vn_voice_shared.contracts import classify_media_kind, is_supported_media
 
 from voice_api.core.config import Settings
+from voice_api.db.base import UtcDatetime
 from voice_api.db.models import (
     AsrJudgement,
     AudioFile,
@@ -96,8 +96,8 @@ class PipelineJobStatus(BaseModel):
     step: str
     state: str
     error: str | None = None
-    started_at: datetime | None = None
-    finished_at: datetime | None = None
+    started_at: UtcDatetime | None = None
+    finished_at: UtcDatetime | None = None
     duration_ms: int | None = None
 
 
@@ -109,9 +109,11 @@ class AudioAssignmentSummary(BaseModel):
     segment_count: int
     done_segment_count: int = 0
     remaining_segment_count: int = 0
+    segment_indices: list[int] = Field(default_factory=list)
+    segment_ranges: list[str] = Field(default_factory=list)
     is_full_file: bool
     state: str
-    due_at: datetime | None = None
+    due_at: UtcDatetime | None = None
 
 
 class AudioFileDetailResponse(BaseModel):
@@ -132,11 +134,14 @@ class AudioFileDetailResponse(BaseModel):
     consent_ok: bool = True
     assignee_id: str | None = None
     assignee_name: str | None = None
-    due_at: datetime | None = None
+    due_at: UtcDatetime | None = None
     assigned_segment_count: int | None = None
+    assigned_segment_ranges: list[str] = Field(default_factory=list)
+    done_segment_count: int = 0
     remaining_segment_count: int = 0
+    unassigned_segment_count: int = 0
     assignments: list[AudioAssignmentSummary] = Field(default_factory=list)
-    created_at: datetime | None = None
+    created_at: UtcDatetime | None = None
     segment_count: int = 0
     artifacts: list[AudioArtifact] = Field(default_factory=list)
     jobs: list[PipelineJobStatus] = Field(default_factory=list)
@@ -145,6 +150,7 @@ class AudioFileDetailResponse(BaseModel):
 class SegmentDetailResponse(BaseModel):
     id: str
     audio_id: str
+    seg_index: int = 0
     channel: int
     speaker_local: str | None = None
     role: str | None = None
@@ -154,6 +160,7 @@ class SegmentDetailResponse(BaseModel):
     end_ms: int
     status: str
     priority: str
+    is_done: bool = False
     asr_text: str | None = None
     llm_text: str | None = None
     current_text: str | None = None
@@ -166,6 +173,39 @@ class SegmentDetailResponse(BaseModel):
     audio_metrics: dict[str, Any] = Field(default_factory=dict)
     model_version: str | None = None
     version: int = 1
+    assignee_id: str | None = None
+    assignee_name: str | None = None
+    assignee_email: str | None = None
+
+
+class ProjectSegmentPoolItem(BaseModel):
+    id: str
+    audio_id: str
+    audio_name: str
+    seg_index: int
+    audio_segment_count: int
+    channel: int
+    start_ms: int
+    end_ms: int
+    duration_s: float
+    priority: str
+    status: str
+    is_done: bool
+    asr_text: str | None = None
+    current_text: str | None = None
+    assignee_id: str | None = None
+    assignee_name: str | None = None
+    assignee_email: str | None = None
+
+
+class ProjectSegmentPoolResponse(BaseModel):
+    project_id: str
+    total: int = 0
+    filtered_total: int = 0
+    unassigned_count: int = 0
+    assigned_todo_count: int = 0
+    done_count: int = 0
+    items: list[ProjectSegmentPoolItem] = Field(default_factory=list)
 
 
 class ProjectNotFoundError(LookupError):
@@ -263,6 +303,23 @@ def _job_duration_ms(job: Job) -> int | None:
     if job.started_at and job.finished_at:
         return max(0, int((job.finished_at - job.started_at).total_seconds() * 1000))
     return None
+
+
+def _format_segment_ranges(indices: list[int]) -> list[str]:
+    """Compress sorted 1-based segment indices into human labels like ['#1–#16', '#20']."""
+    if not indices:
+        return []
+    ordered = sorted(set(indices))
+    ranges: list[str] = []
+    start = prev = ordered[0]
+    for idx in ordered[1:]:
+        if idx == prev + 1:
+            prev = idx
+            continue
+        ranges.append(f"#{start}" if start == prev else f"#{start}–#{prev}")
+        start = prev = idx
+    ranges.append(f"#{start}" if start == prev else f"#{start}–#{prev}")
+    return ranges
 
 
 def classify_audio_segments_done(
@@ -413,7 +470,9 @@ class IngestService:
         audio_segs = segs_by_audio.get(audio.id, [])
         seg_count = len(audio_segs)
         all_seg_ids = [s.id for s in audio_segs]
-        remaining_file_count = sum(1 for sid in all_seg_ids if sid not in done_seg_ids)
+        seg_index_by_id = {s.id: idx + 1 for idx, s in enumerate(audio_segs)}
+        done_file_count = sum(1 for sid in all_seg_ids if sid in done_seg_ids)
+        remaining_file_count = max(0, seg_count - done_file_count)
 
         task_rows = (
             self.db.execute(
@@ -434,12 +493,17 @@ class IngestService:
                 for u in self.db.execute(select(User).where(User.id.in_(user_ids))).scalars().all()
             }
 
+        assigned_seg_set: set[str] = set()
         assignments: list[AudioAssignmentSummary] = []
         for t in task_rows:
             u = user_map.get(t.assignee_id)
             seg_ids = list(t.segment_ids or [])
             is_full = len(seg_ids) == 0
             effective_ids = all_seg_ids if is_full else seg_ids
+            assigned_seg_set.update(effective_ids)
+            indices = sorted(
+                seg_index_by_id[sid] for sid in effective_ids if sid in seg_index_by_id
+            )
             done_cnt = sum(1 for sid in effective_ids if sid in done_seg_ids)
             rem_cnt = max(0, len(effective_ids) - done_cnt)
             assignments.append(
@@ -451,6 +515,8 @@ class IngestService:
                     segment_count=len(effective_ids),
                     done_segment_count=done_cnt,
                     remaining_segment_count=rem_cnt,
+                    segment_indices=indices,
+                    segment_ranges=_format_segment_ranges(indices),
                     is_full_file=is_full,
                     state=t.state,
                     due_at=t.due_at,
@@ -460,6 +526,8 @@ class IngestService:
         if not assignments and audio.assignee_id:
             u = user_map.get(audio.assignee_id)
             done_cnt = sum(1 for sid in all_seg_ids if sid in done_seg_ids)
+            indices = list(range(1, seg_count + 1))
+            assigned_seg_set.update(all_seg_ids)
             assignments.append(
                 AudioAssignmentSummary(
                     task_id=f"legacy:{audio.id}",
@@ -469,11 +537,15 @@ class IngestService:
                     segment_count=seg_count,
                     done_segment_count=done_cnt,
                     remaining_segment_count=max(0, seg_count - done_cnt),
+                    segment_indices=indices,
+                    segment_ranges=_format_segment_ranges(indices),
                     is_full_file=True,
                     state="done" if audio.status == "done" else "todo",
                     due_at=audio.due_at,
                 )
             )
+
+        unassigned_file_count = sum(1 for sid in all_seg_ids if sid not in assigned_seg_set)
 
         assignee_name: str | None = None
         if audio.assignee_id and audio.assignee_id in user_map:
@@ -483,17 +555,23 @@ class IngestService:
             assignee_name = assignments[0].assignee_name
 
         assigned_seg_count: int | None = None
+        assigned_seg_ranges: list[str] = []
         if for_user_id:
             my_tasks = [t for t in task_rows if t.assignee_id == for_user_id]
             if (audio.assignee_id == for_user_id and not my_tasks) or any(
                 not (t.segment_ids or []) for t in my_tasks
             ):
                 assigned_seg_count = seg_count
+                assigned_seg_ranges = _format_segment_ranges(list(range(1, seg_count + 1)))
             else:
                 my_seg_ids: set[str] = set()
                 for t in my_tasks:
                     my_seg_ids.update(t.segment_ids or [])
                 assigned_seg_count = len(my_seg_ids)
+                my_indices = sorted(
+                    seg_index_by_id[sid] for sid in my_seg_ids if sid in seg_index_by_id
+                )
+                assigned_seg_ranges = _format_segment_ranges(my_indices)
 
         return AudioFileDetailResponse(
             id=audio.id,
@@ -515,7 +593,10 @@ class IngestService:
             assignee_name=assignee_name,
             due_at=audio.due_at,
             assigned_segment_count=assigned_seg_count,
+            assigned_segment_ranges=assigned_seg_ranges,
+            done_segment_count=done_file_count,
             remaining_segment_count=remaining_file_count,
+            unassigned_segment_count=unassigned_file_count,
             assignments=assignments,
             created_at=audio.created_at,
             segment_count=seg_count,
@@ -528,7 +609,8 @@ class IngestService:
         audio_id: str,
         allowed_segment_ids: set[str] | None = None,
     ) -> list[SegmentDetailResponse]:
-        if self.db.get(AudioFile, audio_id) is None:
+        audio = self.db.get(AudioFile, audio_id)
+        if audio is None:
             raise AudioNotFoundError(f"Audio not found: {audio_id}")
         if allowed_segment_ids is not None and not allowed_segment_ids:
             return []
@@ -538,12 +620,47 @@ class IngestService:
             .scalars()
             .all()
         }
-        stmt = select(Segment).where(
-            Segment.audio_id == audio_id, Segment.superseded.is_(False)
+        segs_by_audio, done_seg_ids = classify_audio_segments_done(self.db, [audio_id])
+        all_segs = segs_by_audio.get(audio_id, [])
+        seg_index_by_id = {s.id: idx + 1 for idx, s in enumerate(all_segs)}
+
+        task_rows = (
+            self.db.execute(
+                select(Task)
+                .where(Task.audio_id == audio_id, Task.type == "annotate")
+                .order_by(Task.created_at.asc(), Task.id.asc())
+            )
+            .scalars()
+            .all()
         )
+        owner_of_seg: dict[str, str] = {}
+        user_ids: set[str] = set()
+        for t in task_rows:
+            user_ids.add(t.assignee_id)
+            t_sids = list(t.segment_ids or [])
+            if t_sids:
+                for sid in t_sids:
+                    owner_of_seg[sid] = t.assignee_id
+            else:
+                for s in all_segs:
+                    owner_of_seg.setdefault(s.id, t.assignee_id)
+        if audio.assignee_id:
+            user_ids.add(audio.assignee_id)
+            if not task_rows:
+                for s in all_segs:
+                    owner_of_seg.setdefault(s.id, audio.assignee_id)
+        user_map: dict[str, User] = {}
+        if user_ids:
+            user_map = {
+                u.id: u
+                for u in self.db.execute(select(User).where(User.id.in_(user_ids))).scalars().all()
+            }
+
         if allowed_segment_ids is not None:
-            stmt = stmt.where(Segment.id.in_(allowed_segment_ids))
-        segs = self.db.execute(stmt.order_by(Segment.start_ms.asc())).scalars().all()
+            segs = [s for s in all_segs if s.id in allowed_segment_ids]
+        else:
+            segs = all_segs
+
         seg_ids = [s.id for s in segs]
         latest_judgement: dict[str, AsrJudgement] = {}
         if seg_ids:
@@ -575,10 +692,13 @@ class IngestService:
             cur_tr = next((t for t in trs if t.id == seg.current_transcript_id), None) or asr_tr
             sp = speakers.get(seg.file_speaker_id) if seg.file_speaker_id else None
             judgement = latest_judgement.get(seg.id)
+            owner_id = owner_of_seg.get(seg.id)
+            owner = user_map.get(owner_id) if owner_id else None
             results.append(
                 SegmentDetailResponse(
                     id=seg.id,
                     audio_id=seg.audio_id,
+                    seg_index=seg_index_by_id.get(seg.id, 0),
                     channel=seg.channel,
                     speaker_local=sp.local_label if sp else None,
                     role=sp.role if sp else None,
@@ -588,6 +708,7 @@ class IngestService:
                     end_ms=seg.end_ms,
                     status=seg.status,
                     priority=seg.priority,
+                    is_done=seg.id in done_seg_ids,
                     asr_text=asr_tr.text if asr_tr else None,
                     llm_text=llm_tr.text if llm_tr else None,
                     current_text=cur_tr.text if cur_tr else None,
@@ -600,9 +721,181 @@ class IngestService:
                     audio_metrics=dict(seg.audio_metrics or {}),
                     model_version=asr_tr.model_version if asr_tr else None,
                     version=seg.version,
+                    assignee_id=owner_id,
+                    assignee_name=(owner.full_name or owner.email) if owner else None,
+                    assignee_email=owner.email if owner else None,
                 )
             )
         return results
+
+    def list_project_segments(
+        self,
+        project_id: str,
+        *,
+        audio_id: str | None = None,
+        assignee_id: str | None = None,
+        priority: str | None = None,
+        work_state: str | None = None,
+        q: str | None = None,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> ProjectSegmentPoolResponse:
+        self._require_project(project_id)
+        audios = (
+            self.db.execute(
+                select(AudioFile)
+                .where(AudioFile.project_id == project_id)
+                .order_by(AudioFile.created_at.desc(), AudioFile.id.asc())
+            )
+            .scalars()
+            .all()
+        )
+        if not audios:
+            return ProjectSegmentPoolResponse(project_id=project_id)
+
+        audio_ids = [a.id for a in audios]
+        audio_map = {a.id: a for a in audios}
+        segs_by_audio, done_seg_ids = classify_audio_segments_done(self.db, audio_ids)
+
+        all_seg_ids: list[str] = []
+        seg_index_by_id: dict[str, int] = {}
+        for a in audios:
+            for idx, s in enumerate(segs_by_audio.get(a.id, []), start=1):
+                all_seg_ids.append(s.id)
+                seg_index_by_id[s.id] = idx
+
+        task_rows = (
+            self.db.execute(
+                select(Task)
+                .where(Task.project_id == project_id, Task.type == "annotate")
+                .order_by(Task.created_at.asc(), Task.id.asc())
+            )
+            .scalars()
+            .all()
+        )
+        tasks_by_audio: dict[str, list[Task]] = {aid: [] for aid in audio_ids}
+        owner_of_seg: dict[str, str] = {}
+        user_ids: set[str] = set()
+        for t in task_rows:
+            tasks_by_audio.setdefault(t.audio_id, []).append(t)
+            user_ids.add(t.assignee_id)
+            t_sids = list(t.segment_ids or [])
+            if t_sids:
+                for sid in t_sids:
+                    owner_of_seg[sid] = t.assignee_id
+            else:
+                for s in segs_by_audio.get(t.audio_id, []):
+                    owner_of_seg.setdefault(s.id, t.assignee_id)
+        for a in audios:
+            if a.assignee_id:
+                user_ids.add(a.assignee_id)
+                if not tasks_by_audio.get(a.id):
+                    for s in segs_by_audio.get(a.id, []):
+                        owner_of_seg.setdefault(s.id, a.assignee_id)
+
+        user_map: dict[str, User] = {}
+        if user_ids:
+            user_map = {
+                u.id: u
+                for u in self.db.execute(select(User).where(User.id.in_(user_ids))).scalars().all()
+            }
+
+        asr_by_seg: dict[str, str] = {}
+        cur_by_seg: dict[str, str] = {}
+        cur_tr_id_by_seg: dict[str, str | None] = {}
+        for a in audios:
+            for s in segs_by_audio.get(a.id, []):
+                cur_tr_id_by_seg[s.id] = s.current_transcript_id
+        if all_seg_ids:
+            trs = (
+                self.db.execute(
+                    select(Transcript)
+                    .where(Transcript.segment_id.in_(all_seg_ids))
+                    .order_by(Transcript.created_at.desc())
+                )
+                .scalars()
+                .all()
+            )
+            for tr in trs:
+                if tr.source == "asr" and tr.segment_id not in asr_by_seg:
+                    asr_by_seg[tr.segment_id] = tr.text
+                if tr.id == cur_tr_id_by_seg.get(tr.segment_id):
+                    cur_by_seg[tr.segment_id] = tr.text
+
+        total = 0
+        unassigned_count = 0
+        assigned_todo_count = 0
+        done_count = 0
+        q_norm = (q or "").strip().lower()
+        filtered: list[ProjectSegmentPoolItem] = []
+
+        for a in audios:
+            a_segs = segs_by_audio.get(a.id, [])
+            a_seg_count = len(a_segs)
+            for s in a_segs:
+                total += 1
+                is_done = s.id in done_seg_ids
+                owner_id = owner_of_seg.get(s.id)
+                if is_done:
+                    done_count += 1
+                elif owner_id:
+                    assigned_todo_count += 1
+                else:
+                    unassigned_count += 1
+
+                if audio_id and a.id != audio_id:
+                    continue
+                if assignee_id == "unassigned":
+                    if owner_id is not None:
+                        continue
+                elif assignee_id and owner_id != assignee_id:
+                    continue
+                if priority and s.priority != priority:
+                    continue
+                if work_state == "done" and not is_done:
+                    continue
+                if work_state == "todo" and is_done:
+                    continue
+
+                asr_text = asr_by_seg.get(s.id)
+                cur_text = cur_by_seg.get(s.id) or asr_text
+                if q_norm:
+                    hay = f"{audio_map[a.id].name} {asr_text or ''} {cur_text or ''}".lower()
+                    if q_norm not in hay:
+                        continue
+
+                owner = user_map.get(owner_id) if owner_id else None
+                filtered.append(
+                    ProjectSegmentPoolItem(
+                        id=s.id,
+                        audio_id=a.id,
+                        audio_name=a.name,
+                        seg_index=seg_index_by_id[s.id],
+                        audio_segment_count=a_seg_count,
+                        channel=s.channel,
+                        start_ms=s.start_ms,
+                        end_ms=s.end_ms,
+                        duration_s=round(max(0, s.end_ms - s.start_ms) / 1000.0, 2),
+                        priority=s.priority,
+                        status=s.status,
+                        is_done=is_done,
+                        asr_text=asr_text,
+                        current_text=cur_text,
+                        assignee_id=owner_id,
+                        assignee_name=(owner.full_name or owner.email) if owner else None,
+                        assignee_email=owner.email if owner else None,
+                    )
+                )
+
+        return ProjectSegmentPoolResponse(
+            project_id=project_id,
+            total=total,
+            filtered_total=len(filtered),
+            unassigned_count=unassigned_count,
+            assigned_todo_count=assigned_todo_count,
+            done_count=done_count,
+            items=filtered[offset : offset + limit],
+        )
 
     def list_audio_speakers(self, audio_id: str) -> list[dict[str, Any]]:
         if self.db.get(AudioFile, audio_id) is None:

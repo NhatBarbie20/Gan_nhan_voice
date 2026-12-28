@@ -14,6 +14,7 @@ const FilesAndAssignPage = lazy(() => import("./pages/FilesAndAssignPage"));
 const QueuePage = lazy(() => import("./pages/QueuePage"));
 const ExportPage = lazy(() => import("./pages/ExportPage"));
 const AdminConsolePage = lazy(() => import("./pages/AdminConsolePage"));
+const AccountsPage = lazy(() => import("./pages/AccountsPage"));
 const TtsPlaceholderPage = lazy(() => import("./pages/TtsPlaceholderPage"));
 const GuidePage = lazy(() => import("./pages/GuidePage"));
 
@@ -52,6 +53,27 @@ function RequireRole({ allowed, children }: { allowed: AppRole[]; children: Reac
         status="403"
         title="403 — Không có quyền truy cập"
         subTitle="Vai trò hiện tại của bạn trong project này không được phép mở chức năng này."
+        extra={
+          <Button type="primary" onClick={() => navigate("/")}>
+            Quay về Dashboard
+          </Button>
+        }
+      />
+    );
+  }
+  return <>{children}</>;
+}
+
+function RequireAnyAdmin({ children }: { children: ReactNode }) {
+  const { isAnyAdmin } = useAuth();
+  const navigate = useNavigate();
+
+  if (!isAnyAdmin) {
+    return (
+      <Result
+        status="403"
+        title="403 — Không có quyền truy cập"
+        subTitle="Chỉ Admin project hoặc Super admin mới có quyền quản lý tài khoản."
         extra={
           <Button type="primary" onClick={() => navigate("/")}>
             Quay về Dashboard
@@ -119,6 +141,14 @@ export function App() {
                             <RequireRole allowed={["super_admin", "admin", "reviewer"]}>
                               <TtsPlaceholderPage />
                             </RequireRole>
+                          }
+                        />
+                        <Route
+                          path="/accounts"
+                          element={
+                            <RequireAnyAdmin>
+                              <AccountsPage />
+                            </RequireAnyAdmin>
                           }
                         />
                         <Route

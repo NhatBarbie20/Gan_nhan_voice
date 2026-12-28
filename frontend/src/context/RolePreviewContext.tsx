@@ -32,6 +32,7 @@ interface AuthContextValue {
   activeProjectId: string;
   setActiveProjectId: (projectId: string) => void;
   role: AppRole;
+  isAnyAdmin: boolean;
   login: (email: string, password: string) => Promise<MeResponse>;
   logout: () => void;
   refreshMe: () => Promise<MeResponse | null>;
@@ -196,6 +197,12 @@ export function RolePreviewProvider({ children }: { children: ReactNode }) {
     return "annotator";
   }, [user, activeProjectId]);
 
+  const isAnyAdmin = useMemo(() => {
+    if (!user) return false;
+    if (user.is_super_admin) return true;
+    return Object.values(user.project_roles ?? {}).includes("admin");
+  }, [user]);
+
   const value = useMemo<AuthContextValue>(
     () => ({
       user,
@@ -203,6 +210,7 @@ export function RolePreviewProvider({ children }: { children: ReactNode }) {
       activeProjectId,
       setActiveProjectId,
       role,
+      isAnyAdmin,
       login,
       logout,
       refreshMe,
@@ -218,6 +226,7 @@ export function RolePreviewProvider({ children }: { children: ReactNode }) {
       activeProjectId,
       setActiveProjectId,
       role,
+      isAnyAdmin,
       login,
       logout,
       refreshMe,

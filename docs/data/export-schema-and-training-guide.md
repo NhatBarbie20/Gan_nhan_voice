@@ -1,6 +1,6 @@
 # Hướng dẫn gói Dataset chuẩn (`master`) để huấn luyện ASR / TTS / Diarization / LLM
 
-VoiceLabel Studio xuất **một gói ZIP chuẩn duy nhất (`format: "master"`)** cho mỗi snapshot — không cần chọn nhiều định dạng hay cấu hình thủ công trên giao diện. Từ cùng 1 file `dataset.csv` / `dataset.jsonl`, script Python khi train tự lọc `snr_db`, `end - start`, `tags`, `overlap`, cắt on-the-fly hoặc ghép đoạn theo *sweetspot* và chia `train/val/test` theo `audio_id`.
+ThinkLabel Studio xuất **một gói ZIP chuẩn duy nhất (`format: "master"`)** cho mỗi snapshot — không cần chọn nhiều định dạng hay cấu hình thủ công trên giao diện. Từ cùng 1 file `dataset.csv` / `dataset.jsonl`, script Python khi train tự lọc `snr_db`, `end - start`, `tags`, `overlap`, cắt on-the-fly hoặc ghép đoạn theo *sweetspot* và chia `train/val/test` theo `audio_id`.
 
 ---
 
@@ -99,9 +99,24 @@ VoiceLabel Studio xuất **một gói ZIP chuẩn duy nhất (`format: "master"`
 
 ---
 
-## 3. Công thức Python thực chiến từ `dataset.csv`
+## 3. Quy tắc dữ liệu ASR cho Gipformer / Zipformer / RNN-T
 
-### 3.1. Cắt âm thanh on-the-fly theo `[start, end]`
+Các mô hình streaming/transducer kiểu **Gipformer, Zipformer, RNN-T** tối ưu khác hẳn với TTS: ưu tiên **tính thực tế của hội thoại** và **chiều dài ổn định** thay vì audio phòng thu sạch 1 speaker.
+
+| Tiêu chí | ASR (`Gipformer / Zipformer / RNN-T`) | TTS (so sánh để tránh nhầm) |
+|---|---|---|
+| Độ dài mẫu (`end - start`) | **`4 – 15 giây`** (đoạn `< 4s` ghép liên tiếp; tránh `> 15s` để không tốn VRAM lattice RNN-T `(B, T, U, V)` và giữ ổn định attention) | `2 – 12 giây` |
+| Nhiễu nền (`noise` / SNR) | **Được phép giữ** (`"nhiễu nền"`, SNR thấp/trung bình) để mô hình bền vững ngoài thực tế | Bắt buộc sạch (`snr_db >= 25`, `clipping_ratio == 0`) |
+| Nhiều người nói | **Được phép** (có thể gồm nhiều `speaker_id` luân phiên trong cùng mẫu `4–15s`) | Bắt buộc 1 speaker, không overlap |
+| Nói chồng (`overlap`) | **Có thể giữ** nếu nghe rõ và chép đúng lời; chỉ bỏ khi kèm tag `"không nghe rõ"` | Loại bỏ hoàn toàn |
+| Loại bỏ bắt buộc | Tag `"không nghe rõ"`, `"thông tin cá nhân"` (PII), hoặc `corrected_text` rỗng | Thêm `"không dùng TTS"`, `"có nhạc"` |
+| Nguồn audio & chia tập | `audio_filepath` (WAV 16 kHz mono) + `[start, end]`, đọc `corrected_text`, chia `train/val/test` theo `audio_id` | `audio_original_filepath` lossless |
+
+---
+
+## 4. Công thức Python thực chiến từ `dataset.csv`
+
+### 4.1. Cắt âm thanh on-the-fly theo `[start, end]`
 
 ```python
 from pathlib import Path
@@ -128,20 +143,24 @@ def read_clip(row, use_original: bool = False):
     return wav, sr
 ```
 
-### 3.2. Lọc nhanh cho từng tác vụ huấn luyện
+### 4.2. Lọc nhanh cho từng tác vụ huấn luyện
 
 ```python
 df = pd.read_csv("dataset.csv")
 dur = df["end"] - df["start"]
+tags_str = df["tags"].fillna("")
 
-# 1) Fine-tune ASR (Zipformer / Conformer / Whisper)
-asr_df = df[dur.between(0.5, 30.0) & df["corrected_text"].notna()]
+# 1) Fine-tune ASR (Gipformer / Zipformer / RNN-T): 4-15s, giữ noise & nhiều người nói
+asr_df = df[
+    dur.between(4.0, 15.0)
+    & df["corrected_text"].fillna("").str.strip().ne("")
+    & (~tags_str.str.contains("không nghe rõ|thông tin cá nhân", regex=True))
+]
 
 # 2) Fine-tune TTS sạch (dùng audio_original_filepath + start..end)
-tags_str = df["tags"].fillna("")
 tts_df = df[
     (~df["overlap"])
-    & (~tags_str.str.contains("không dùng TTS|có nhạc", regex=True))
+    & (~tags_str.str.contains("không dùng TTS|có nhạc|thông tin cá nhân", regex=True))
     & (df["snr_db"] >= 25.0)
     & (df["clipping_ratio"] == 0.0)
     & dur.between(2.0, 12.0)
@@ -152,29 +171,52 @@ hard_asr = df[df["fixed"] == "yes"]
 llm_pairs = hard_asr[["asr_text", "corrected_text", "error_types", "wer_vs_final"]]
 ```
 
-### 3.3. Ghép đoạn liên tiếp (Utterance Stitching) cho đúng *sweetspot*
+### 4.3. Ghép đoạn liên tiếp (Utterance Stitching) cho Gipformer / Zipformer / RNN-T (`4 – 15s`)
+
+Cho phép ghép **nhiều người nói** và đoạn **có nhiễu nền** cùng `audio_id` theo đúng thứ tự thời gian; bỏ qua đoạn `"không nghe rõ"` / PII trước khi ghép để không làm bẩn nhãn.
 
 ```python
-def stitch_segments(df: pd.DataFrame, max_duration_s: float = 15.0, max_gap_s: float = 1.5):
+def stitch_asr_segments(
+    df: pd.DataFrame,
+    min_duration_s: float = 4.0,
+    max_duration_s: float = 15.0,
+    max_gap_s: float = 1.5,
+) -> pd.DataFrame:
+    tags_str = df["tags"].fillna("")
+    clean = df[
+        df["corrected_text"].fillna("").str.strip().ne("")
+        & (~tags_str.str.contains("không nghe rõ|thông tin cá nhân", regex=True))
+    ]
     rows = []
-    for _, grp in df.sort_values(["audio_id", "start"]).groupby("audio_id"):
+    for _, grp in clean.sort_values(["audio_id", "start"]).groupby("audio_id"):
         cur = None
         for r in grp.to_dict("records"):
-            if cur and (r["end"] - cur["start"]) <= max_duration_s and (r["start"] - cur["end"]) <= max_gap_s:
+            can_merge = (
+                cur is not None
+                and (r["end"] - cur["start"]) <= max_duration_s
+                and (r["start"] - cur["end"]) <= max_gap_s
+            )
+            if can_merge:
                 cur["end"] = r["end"]
                 cur["corrected_text"] = f"{cur['corrected_text']} {r['corrected_text']}".strip()
                 cur["asr_text"] = f"{cur['asr_text']} {r['asr_text']}".strip()
                 cur["fixed"] = "yes" if cur["corrected_text"] != cur["asr_text"] else "no"
+                merged_tags = {
+                    t.strip()
+                    for t in f"{cur.get('tags') or ''};{r.get('tags') or ''}".split(";")
+                    if t.strip()
+                }
+                cur["tags"] = ";".join(sorted(merged_tags))
             else:
-                if cur:
+                if cur and (cur["end"] - cur["start"]) >= min_duration_s:
                     rows.append(cur)
                 cur = dict(r)
-        if cur:
+        if cur and (cur["end"] - cur["start"]) >= min_duration_s:
             rows.append(cur)
     return pd.DataFrame(rows)
 ```
 
-### 3.4. Tự chia `train/val/test` theo `audio_id` (tránh rò rỉ speaker)
+### 4.4. Tự chia `train/val/test` theo `audio_id` (tránh rò rỉ speaker)
 
 ```python
 import hashlib

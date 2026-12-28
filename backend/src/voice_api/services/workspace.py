@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import shutil
 from collections import Counter
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -20,7 +19,7 @@ from vn_voice_shared.text_norm import (
 
 from voice_api.core.config import Settings
 from voice_api.core.security import create_resource_token
-from voice_api.db.base import utc_now
+from voice_api.db.base import UtcDatetime, ensure_utc, utc_now
 from voice_api.db.models import (
     AsrJudgement,
     AudioFile,
@@ -118,7 +117,7 @@ class RecentAudioSummary(BaseModel):
     status: str
     duration_s: float | None = None
     segment_count: int = 0
-    created_at: datetime | None = None
+    created_at: UtcDatetime | None = None
 
 
 class ProjectStatsResponse(BaseModel):
@@ -202,7 +201,13 @@ class AuditLogEntry(BaseModel):
     action: str
     before: dict[str, Any] | None = None
     after: dict[str, Any] | None = None
-    at: datetime | None = None
+    at: UtcDatetime | None = None
+
+
+class UserProjectMembershipSummary(BaseModel):
+    project_id: str
+    project_name: str
+    role: str
 
 
 class UserSummary(BaseModel):
@@ -211,7 +216,8 @@ class UserSummary(BaseModel):
     full_name: str
     is_super_admin: bool
     active: bool
-    created_at: datetime | None = None
+    created_at: UtcDatetime | None = None
+    memberships: list[UserProjectMembershipSummary] = Field(default_factory=list)
 
 
 class SubmitAudioResponse(BaseModel):
@@ -265,9 +271,20 @@ class WorkspaceService:
                 .limit(1)
             ).scalar_one_or_none()
         )
+        ordered_ids = (
+            self.db.execute(
+                select(Segment.id)
+                .where(Segment.audio_id == seg.audio_id, Segment.superseded.is_(False))
+                .order_by(Segment.start_ms.asc(), Segment.id.asc())
+            )
+            .scalars()
+            .all()
+        )
+        seg_index = next((idx for idx, sid in enumerate(ordered_ids, start=1) if sid == seg.id), 0)
         return SegmentDetailResponse(
             id=seg.id,
             audio_id=seg.audio_id,
+            seg_index=seg_index,
             channel=seg.channel,
             speaker_local=speaker.local_label if speaker else None,
             role=speaker.role if speaker else None,
@@ -1052,7 +1069,7 @@ class WorkspaceService:
                 action=r.action,
                 before=r.before,
                 after=r.after,
-                at=r.at,
+                at=ensure_utc(r.at),
             )
             for r in rows
         ]

@@ -19,7 +19,6 @@ import subprocess
 import tempfile
 import zipfile
 from collections import Counter
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -31,7 +30,7 @@ from voice_pipeline.adapters import slice_wav_bytes
 
 from voice_api.core.config import Settings
 from voice_api.core.security import create_resource_token
-from voice_api.db.base import generate_id, utc_now
+from voice_api.db.base import UtcDatetime, generate_id, utc_now
 from voice_api.db.models import (
     AsrJudgement,
     AudioFile,
@@ -74,7 +73,7 @@ class ExportJobResponse(BaseModel):
     download_url: str
     filter: dict[str, Any] = Field(default_factory=dict)
     manifest: dict[str, Any] = Field(default_factory=dict)
-    created_at: datetime | None = None
+    created_at: UtcDatetime | None = None
 
 
 def _assign_file_split(audio_id: str, seed: int) -> Literal["train", "val", "test"]:

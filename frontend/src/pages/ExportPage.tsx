@@ -15,6 +15,7 @@ import {
 import { apiFetch } from "../api/client";
 import type { components } from "../api/schema";
 import { useAuth } from "../context/RolePreviewContext";
+import { formatDateTimeVN } from "../utils/datetime";
 
 type ProjectStatsResponse = components["schemas"]["ProjectStatsResponse"];
 type ExportJobResponse = components["schemas"]["ExportJobResponse"];
@@ -179,10 +180,15 @@ export default function ExportPage() {
               },
             },
             {
-              title: "Tạo lúc",
+              title: "Tạo lúc (GMT+7)",
               dataIndex: "created_at",
               key: "created_at",
-              render: (v?: string | null) => (v ? new Date(v).toLocaleString("vi-VN") : "—"),
+              width: 170,
+              render: (v?: string | null) => (
+                <span className="mono" style={{ fontSize: 12 }}>
+                  {formatDateTimeVN(v)}
+                </span>
+              ),
             },
             {
               title: "Tải về",

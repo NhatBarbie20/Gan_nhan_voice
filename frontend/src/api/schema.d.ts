@@ -331,11 +331,63 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["UserSummary"];
+                    };
                 };
                 403: components["responses"]["Forbidden"];
             };
         };
+        trace?: never;
+    };
+    "/users/{user_id}/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Phân hoặc cập nhật hàng loạt Project & vai trò cho một tài khoản */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    user_id: components["parameters"]["UserId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["UserProjectsUpdateRequest"];
+                };
+            };
+            responses: {
+                /** @description Updated user memberships */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["UserSummary"];
+                    };
+                };
+                403: components["responses"]["Forbidden"];
+                /** @description Không tìm thấy user hoặc project */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/models": {
@@ -744,6 +796,103 @@ export interface paths {
                     };
                 };
                 /** @description Dữ liệu không hợp lệ hoặc file chưa có đoạn VAD */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                403: components["responses"]["Forbidden"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/segments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Danh sách phẳng toàn bộ đoạn VAD trong project (Segment Pool) */
+        get: {
+            parameters: {
+                query?: {
+                    audio_id?: string;
+                    assignee_id?: string;
+                    priority?: string;
+                    work_state?: "todo" | "done";
+                    q?: string;
+                    limit?: number;
+                    offset?: number;
+                };
+                header?: never;
+                path: {
+                    project_id: components["parameters"]["ProjectId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Segment pool response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ProjectSegmentPoolResponse"];
+                    };
+                };
+                403: components["responses"]["Forbidden"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/segments:assign": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Giao, chia đều hoặc gỡ phân công theo danh sách segment_ids cụ thể */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    project_id: components["parameters"]["ProjectId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["BatchAssignSegmentsRequest"];
+                };
+            };
+            responses: {
+                /** @description Kết quả phân công theo đoạn */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["BatchAssignSegmentsResponse"];
+                    };
+                };
+                /** @description Dữ liệu không hợp lệ */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -2128,6 +2277,12 @@ export interface components {
             is_super_admin: boolean;
             active: boolean;
             assigned_files_count: number;
+            /** @default 0 */
+            assigned_segments_count: number;
+            /** @default 0 */
+            done_segments_count: number;
+            /** @default 0 */
+            remaining_segments_count: number;
         };
         ProjectMemberAddRequest: {
             user_id: string;
@@ -2149,6 +2304,8 @@ export interface components {
             done_segment_count: number;
             /** @default 0 */
             remaining_segment_count: number;
+            segment_indices?: number[];
+            segment_ranges?: string[];
             is_full_file: boolean;
             state: string;
             /** Format: date-time */
@@ -2248,6 +2405,8 @@ export interface components {
         Segment: {
             id: string;
             audio_id: string;
+            /** @default 0 */
+            seg_index: number;
             channel?: number;
             speaker_local?: string | null;
             role?: string | null;
@@ -2259,6 +2418,8 @@ export interface components {
             status: "pending" | "todo" | "editing" | "in_review" | "accepted" | "approved" | "discarded";
             /** @enum {string} */
             priority: "red" | "yellow" | "green";
+            /** @default false */
+            is_done: boolean;
             overlap?: boolean;
             tags?: string[];
             note?: string;
@@ -2269,6 +2430,9 @@ export interface components {
             };
             asr_text?: string | null;
             llm_text?: string | null;
+            assignee_id?: string | null;
+            assignee_name?: string | null;
+            assignee_email?: string | null;
             current_text?: string | null;
             text_spoken?: string | null;
             words?: components["schemas"]["WordTiming"][];
@@ -2399,8 +2563,13 @@ export interface components {
             /** Format: date-time */
             due_at?: string | null;
             assigned_segment_count?: number | null;
+            assigned_segment_ranges?: string[];
+            /** @default 0 */
+            done_segment_count: number;
             /** @default 0 */
             remaining_segment_count: number;
+            /** @default 0 */
+            unassigned_segment_count: number;
             assignments?: components["schemas"]["AudioAssignmentSummary"][];
             /** Format: date-time */
             created_at?: string | null;
@@ -2512,6 +2681,19 @@ export interface components {
             /** Format: date-time */
             at?: string | null;
         };
+        UserProjectMembershipSummary: {
+            project_id: string;
+            project_name: string;
+            role: string;
+        };
+        UserProjectAssignmentItem: {
+            project_id: string;
+            /** @enum {string|null} */
+            role?: "admin" | "reviewer" | "annotator" | null;
+        };
+        UserProjectsUpdateRequest: {
+            assignments?: components["schemas"]["UserProjectAssignmentItem"][];
+        };
         UserSummary: {
             id: string;
             email: string;
@@ -2520,6 +2702,50 @@ export interface components {
             active: boolean;
             /** Format: date-time */
             created_at?: string | null;
+            memberships?: components["schemas"]["UserProjectMembershipSummary"][];
+        };
+        ProjectSegmentPoolItem: {
+            id: string;
+            audio_id: string;
+            audio_name: string;
+            seg_index: number;
+            audio_segment_count: number;
+            channel: number;
+            start_ms: number;
+            end_ms: number;
+            duration_s: number;
+            priority: string;
+            status: string;
+            is_done: boolean;
+            asr_text?: string | null;
+            current_text?: string | null;
+            assignee_id?: string | null;
+            assignee_name?: string | null;
+            assignee_email?: string | null;
+        };
+        ProjectSegmentPoolResponse: {
+            project_id: string;
+            total: number;
+            filtered_total: number;
+            unassigned_count: number;
+            assigned_todo_count: number;
+            done_count: number;
+            items: components["schemas"]["ProjectSegmentPoolItem"][];
+        };
+        BatchAssignSegmentsRequest: {
+            segment_ids: string[];
+            assignee_ids?: string[];
+            /** Format: date-time */
+            due_at?: string | null;
+        };
+        BatchAssignSegmentsResponse: {
+            project_id: string;
+            requested_count: number;
+            assigned_count: number;
+            unassigned_count: number;
+            skipped_done_segments: number;
+            updated_audio_ids: string[];
+            per_assignee: components["schemas"]["AssigneeSplitSummary"][];
         };
         CreateExportRequest: {
             /** @default proj_01 */

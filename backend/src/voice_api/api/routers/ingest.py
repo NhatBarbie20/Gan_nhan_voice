@@ -46,6 +46,7 @@ from voice_api.services.ingest import (
     IngestSyncResponse,
     MinioSyncRequest,
     ProjectNotFoundError,
+    ProjectSegmentPoolResponse,
     SegmentDetailResponse,
     VadRerunBlockedError,
 )
@@ -113,6 +114,40 @@ def list_project_audio(
     assignee_filter = None if role in ADMIN_ROLES else current_user.id
     try:
         return service.list_project_audio(project_id, assignee_id=assignee_filter)
+    except ProjectNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get(
+    "/projects/{project_id}/segments",
+    response_model=ProjectSegmentPoolResponse,
+    summary="Danh sách phẳng toàn bộ đoạn VAD trong project (Segment Pool) để lọc & giao theo đoạn",
+)
+def list_project_segments(
+    project_id: str,
+    audio_id: Annotated[str | None, Query()] = None,
+    assignee_id: Annotated[str | None, Query()] = None,
+    priority: Annotated[str | None, Query()] = None,
+    work_state: Annotated[str | None, Query()] = None,
+    q: Annotated[str | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 200,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    current_user: User = Depends(get_current_user),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+    service: IngestService = Depends(get_ingest_service),  # noqa: B008
+) -> ProjectSegmentPoolResponse:
+    require_project_roles(db, current_user, project_id, ADMIN_ROLES)
+    try:
+        return service.list_project_segments(
+            project_id,
+            audio_id=audio_id,
+            assignee_id=assignee_id,
+            priority=priority,
+            work_state=work_state,
+            q=q,
+            limit=limit,
+            offset=offset,
+        )
     except ProjectNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 

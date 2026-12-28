@@ -6,6 +6,7 @@ import { useNavigate } from "react-router-dom";
 import { apiFetch } from "../api/client";
 import type { components } from "../api/schema";
 import { useAuth } from "../context/RolePreviewContext";
+import { formatDateTimeVN, formatDateVN } from "../utils/datetime";
 
 type AudioFileDetail = components["schemas"]["AudioFileDetail"];
 type AuditLogEntry = components["schemas"]["AuditLogEntry"];
@@ -103,17 +104,33 @@ export default function QueuePage() {
                       render: (_, row) => {
                         const total = row.segment_count ?? 0;
                         const mine = row.assigned_segment_count;
+                        const ranges = row.assigned_segment_ranges ?? [];
+                        const rangeLabel = ranges.length > 0 ? ranges.slice(0, 2).join(", ") : "";
                         if (mine !== null && mine !== undefined && mine < total) {
-                          return <Tag color="cyan">{mine} / {total} đoạn</Tag>;
+                          return (
+                            <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
+                              {rangeLabel ? `${rangeLabel} · ` : ""}
+                              <span className="mono">{mine}/{total}đ</span>
+                            </Tag>
+                          );
                         }
-                        return <span>{total} đoạn</span>;
+                        return (
+                          <span className="mono">
+                            {rangeLabel ? `${rangeLabel} · ` : ""}
+                            {total} đoạn
+                          </span>
+                        );
                       },
                     },
                     {
                       title: "Hạn hoàn thành",
                       dataIndex: "due_at",
                       key: "due_at",
-                      render: (v?: string | null) => (v ? new Date(v).toLocaleDateString("vi-VN") : "—"),
+                      render: (v?: string | null) => (
+                        <span className="mono" style={{ fontSize: 12 }}>
+                          {formatDateVN(v)}
+                        </span>
+                      ),
                     },
                     {
                       title: "Trạng thái",
@@ -162,10 +179,22 @@ export default function QueuePage() {
                       render: (_, row) => {
                         const total = row.segment_count ?? 0;
                         const mine = row.assigned_segment_count;
+                        const ranges = row.assigned_segment_ranges ?? [];
+                        const rangeLabel = ranges.length > 0 ? ranges.slice(0, 2).join(", ") : "";
                         if (mine !== null && mine !== undefined && mine < total) {
-                          return <Tag color="cyan">{mine} / {total} đoạn</Tag>;
+                          return (
+                            <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
+                              {rangeLabel ? `${rangeLabel} · ` : ""}
+                              <span className="mono">{mine}/{total}đ</span>
+                            </Tag>
+                          );
                         }
-                        return <span>{total} đoạn</span>;
+                        return (
+                          <span className="mono">
+                            {rangeLabel ? `${rangeLabel} · ` : ""}
+                            {total} đoạn
+                          </span>
+                        );
                       },
                     },
                     {
@@ -218,10 +247,15 @@ export default function QueuePage() {
                       ),
                     },
                     {
-                      title: "Thời gian",
+                      title: "Thời gian (GMT+7)",
                       dataIndex: "at",
                       key: "at",
-                      render: (v?: string | null) => (v ? new Date(v).toLocaleString("vi-VN") : "—"),
+                      width: 170,
+                      render: (v?: string | null) => (
+                        <span className="mono" style={{ fontSize: 12 }}>
+                          {formatDateTimeVN(v)}
+                        </span>
+                      ),
                     },
                   ]}
                 />
