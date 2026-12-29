@@ -1882,9 +1882,12 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["ReopenSegmentResponse"];
+                    };
                 };
                 403: components["responses"]["Forbidden"];
+                409: components["responses"]["Conflict"];
             };
         };
         delete?: never;
@@ -1966,6 +1969,221 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/{project_id}/reviews/queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Hàng đợi các đoạn chờ duyệt chéo theo quyền */
+        get: {
+            parameters: {
+                query?: {
+                    audio_id?: string;
+                };
+                header?: never;
+                path: {
+                    project_id: components["parameters"]["ProjectId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Review queue */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ReviewQueueResponse"];
+                    };
+                };
+                403: components["responses"]["Forbidden"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/reviews/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Tổng quan tải Reviewer (tích lũy), tỉ lệ Reject & đoạn khóa (Admin) */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    project_id: components["parameters"]["ProjectId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Review overview */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ReviewOverviewResponse"];
+                    };
+                };
+                403: components["responses"]["Forbidden"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/reviews/audio/{audio_id}/segments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Danh sách đoạn trong file kèm trạng thái đủ điều kiện điều phối duyệt (Admin) */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    project_id: components["parameters"]["ProjectId"];
+                    audio_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Review dispatch segments */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ReviewDispatchSegmentRow"][];
+                    };
+                };
+                403: components["responses"]["Forbidden"];
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/reviews:dispatch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Chọn đoạn cần duyệt hoặc tự động chia đều theo tải tích lũy (Admin) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    project_id: components["parameters"]["ProjectId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["DispatchReviewRequest"];
+                };
+            };
+            responses: {
+                /** @description Dispatched */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DispatchReviewResponse"];
+                    };
+                };
+                403: components["responses"]["Forbidden"];
+                409: components["responses"]["Conflict"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/reviews:reassign": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Admin đổi / chia lại đoạn chờ duyệt sang Reviewer khác (chặn tự duyệt) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    project_id: components["parameters"]["ProjectId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ReassignReviewRequest"];
+                };
+            };
+            responses: {
+                /** @description Reassigned */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ReassignReviewResponse"];
+                    };
+                };
+                403: components["responses"]["Forbidden"];
+                409: components["responses"]["Conflict"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/reviews": {
         parameters: {
             query?: never;
@@ -1975,7 +2193,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Approve hoặc Reject kèm lý do (chặn tự duyệt; ngưỡng Reject 20%) */
+        /** Approve, Sửa nhanh & Approve, hoặc Reject kèm lý do (chặn tự duyệt; ngưỡng Reject 20%) */
         post: {
             parameters: {
                 query?: never;
@@ -1994,7 +2212,9 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["ReviewDecisionResponse"];
+                    };
                 };
                 403: components["responses"]["Forbidden"];
                 409: components["responses"]["Conflict"];
@@ -2433,6 +2653,13 @@ export interface components {
             assignee_id?: string | null;
             assignee_name?: string | null;
             assignee_email?: string | null;
+            latest_review_decision?: string | null;
+            latest_review_reason?: string | null;
+            latest_reviewer_name?: string | null;
+            /** Format: date-time */
+            latest_reviewed_at?: string | null;
+            /** @default false */
+            needs_rework: boolean;
             current_text?: string | null;
             text_spoken?: string | null;
             words?: components["schemas"]["WordTiming"][];
@@ -2474,6 +2701,271 @@ export interface components {
             /** @enum {string} */
             decision: "approve" | "reject";
             reason?: string | null;
+            edited_text?: string | null;
+            version?: number | null;
+        };
+        ReviewerAssignmentBrief: {
+            reviewer_id: string;
+            reviewer_name: string;
+            reviewer_email: string;
+            segment_count: number;
+            in_review_count?: number;
+            approved_count?: number;
+            segment_ranges?: string[];
+        };
+        ReviewerFileProgress: {
+            audio_id: string;
+            audio_name: string;
+            assigned_in_review_count: number;
+            approved_count: number;
+            rejected_count: number;
+            total_segments: number;
+            segment_ranges?: string[];
+        };
+        AnnotatorFileProgress: {
+            audio_id: string;
+            audio_name: string;
+            in_review_count: number;
+            approved_count: number;
+            rejected_count: number;
+            accepted_count: number;
+            total_reviewed_or_pending: number;
+            reject_rate_pct: number;
+            reject_threshold_pct: number;
+            escalated_100pct: boolean;
+            unassigned_in_review_count: number;
+            reviewers: components["schemas"]["ReviewerAssignmentBrief"][];
+        };
+        AnnotatorProgressRow: {
+            user_id: string;
+            full_name: string;
+            email: string;
+            total_in_review: number;
+            total_approved: number;
+            total_rejected: number;
+            reject_rate_pct: number;
+            files: components["schemas"]["AnnotatorFileProgress"][];
+        };
+        ReviewFileDispatchRow: {
+            audio_id: string;
+            audio_name: string;
+            total_segments: number;
+            labeled_eligible_count: number;
+            in_review_count: number;
+            unassigned_in_review_count: number;
+            accepted_count: number;
+            judged_editing_count: number;
+            approved_count: number;
+            editors: string[];
+            reviewer_allocations: components["schemas"]["ReviewerAssignmentBrief"][];
+        };
+        ReviewDispatchSegmentRow: {
+            segment_id: string;
+            audio_id: string;
+            seg_index: number;
+            start_ms: number;
+            end_ms: number;
+            priority: string;
+            status: string;
+            verdict?: string | null;
+            current_text?: string | null;
+            asr_text?: string | null;
+            editor_id?: string | null;
+            editor_name?: string | null;
+            editor_email?: string | null;
+            reviewer_id?: string | null;
+            reviewer_name?: string | null;
+            reviewer_email?: string | null;
+            needs_rework: boolean;
+            review_eligible: boolean;
+            ineligible_reason?: string | null;
+        };
+        DispatchReviewRequest: {
+            reviewer_ids?: string[];
+            segment_ids?: string[];
+            audio_ids?: string[];
+            /**
+             * @default in_review
+             * @enum {string}
+             */
+            scope: "in_review" | "all_labeled";
+            /** @default false */
+            only_unassigned: boolean;
+        };
+        DispatchReviewResponse: {
+            project_id: string;
+            dispatched_count: number;
+            promoted_count: number;
+            unassigned_count: number;
+            skipped_self_review_count: number;
+            assignments: components["schemas"]["ReviewerAssignmentBrief"][];
+        };
+        BatchReviewStats: {
+            audio_id: string;
+            editor_id: string;
+            editor_name: string;
+            total_segments: number;
+            sampled_count: number;
+            in_review_count: number;
+            approved_count: number;
+            accepted_count: number;
+            rejected_count: number;
+            reject_rate_pct: number;
+            reject_threshold_pct: number;
+            escalated_100pct: boolean;
+        };
+        LatestReviewInfo: {
+            id: string;
+            decision: string;
+            reason?: string | null;
+            reviewer_id: string;
+            reviewer_name: string;
+            /** Format: date-time */
+            created_at?: string | null;
+        };
+        ReviewQueueItem: {
+            segment_id: string;
+            audio_id: string;
+            audio_name: string;
+            seg_index: number;
+            audio_segment_count: number;
+            channel: number;
+            start_ms: number;
+            end_ms: number;
+            priority: string;
+            status: string;
+            version: number;
+            speaker_local?: string | null;
+            role?: string | null;
+            tags?: string[];
+            note?: string;
+            snr_db?: number | null;
+            asr_text?: string | null;
+            llm_text?: string | null;
+            current_text?: string | null;
+            asr_spoken?: string | null;
+            current_spoken?: string | null;
+            annotator_text?: string | null;
+            annotator_spoken?: string | null;
+            verdict?: string | null;
+            error_types?: string[];
+            wer_vs_final?: number | null;
+            editor_id?: string | null;
+            editor_name?: string | null;
+            editor_email?: string | null;
+            reviewer_id?: string | null;
+            reviewer_name?: string | null;
+            latest_review?: components["schemas"]["LatestReviewInfo"] | null;
+            batch_stats: components["schemas"]["BatchReviewStats"];
+        };
+        ReviewFileSummary: {
+            audio_id: string;
+            audio_name: string;
+            pending_count: number;
+            approved_count: number;
+            rejected_count: number;
+            total_assigned: number;
+        };
+        ReviewQueueResponse: {
+            project_id: string;
+            total_pending: number;
+            total_completed: number;
+            files: components["schemas"]["ReviewFileSummary"][];
+            items: components["schemas"]["ReviewQueueItem"][];
+            reviewed_items?: components["schemas"]["ReviewQueueItem"][];
+        };
+        ReviewDecisionResponse: {
+            review_id: string;
+            segment_id: string;
+            audio_id: string;
+            decision: string;
+            segment_status: string;
+            version: number;
+            quick_fixed: boolean;
+            escalated_to_100pct: boolean;
+            escalated_segments_count: number;
+            batch_stats: components["schemas"]["BatchReviewStats"];
+        };
+        ReviewerWorkloadRow: {
+            user_id: string;
+            full_name: string;
+            email: string;
+            role: string;
+            cumulative_total_segments: number;
+            reviewed_count: number;
+            approved_count: number;
+            rejected_count: number;
+            open_in_review_count: number;
+            reject_rate_pct: number;
+            files?: components["schemas"]["ReviewerFileProgress"][];
+        };
+        ReviewBatchOverviewRow: {
+            audio_id: string;
+            audio_name: string;
+            editor_id: string;
+            editor_name: string;
+            editor_email: string;
+            total_segments: number;
+            accepted_count: number;
+            in_review_count: number;
+            approved_count: number;
+            rejected_count: number;
+            unassigned_in_review_count: number;
+            reject_rate_pct: number;
+            reject_threshold_pct: number;
+            escalated_100pct: boolean;
+            reviewers: components["schemas"]["ReviewerAssignmentBrief"][];
+        };
+        ReopenableSegmentRow: {
+            segment_id: string;
+            audio_id: string;
+            audio_name: string;
+            seg_index: number;
+            start_ms: number;
+            end_ms: number;
+            status: string;
+            priority: string;
+            current_text?: string | null;
+            editor_name?: string | null;
+            latest_reviewer_name?: string | null;
+            /** Format: date-time */
+            latest_reviewed_at?: string | null;
+        };
+        ReviewOverviewResponse: {
+            project_id: string;
+            review_sampling: {
+                [key: string]: unknown;
+            };
+            reviewer_workloads: components["schemas"]["ReviewerWorkloadRow"][];
+            annotator_progress?: components["schemas"]["AnnotatorProgressRow"][];
+            dispatch_files?: components["schemas"]["ReviewFileDispatchRow"][];
+            batches: components["schemas"]["ReviewBatchOverviewRow"][];
+            locked_segments: components["schemas"]["ReopenableSegmentRow"][];
+        };
+        ReassignReviewRequest: {
+            audio_id: string;
+            editor_id?: string | null;
+            segment_ids?: string[];
+            reviewer_ids: string[];
+        };
+        ReassignReviewResponse: {
+            project_id: string;
+            reassigned_count: number;
+            assignments: components["schemas"]["ReviewerAssignmentBrief"][];
+        };
+        ReopenSegmentResponse: {
+            segment_id: string;
+            audio_id: string;
+            status: string;
+            version: number;
+        };
+        SubmitAudioResponse: {
+            id: string;
+            status: string;
+            accepted_segments: number;
+            in_review_segments: number;
+            discarded_segments: number;
+            assigned_reviewers: components["schemas"]["ReviewerAssignmentBrief"][];
         };
         IngestSyncRequest: {
             /** @default  */
@@ -2570,6 +3062,12 @@ export interface components {
             remaining_segment_count: number;
             /** @default 0 */
             unassigned_segment_count: number;
+            /** @default 0 */
+            rejected_segment_count: number;
+            /** @default 0 */
+            in_review_segment_count: number;
+            /** @default 0 */
+            approved_segment_count: number;
             assignments?: components["schemas"]["AudioAssignmentSummary"][];
             /** Format: date-time */
             created_at?: string | null;
@@ -2722,6 +3220,13 @@ export interface components {
             assignee_id?: string | null;
             assignee_name?: string | null;
             assignee_email?: string | null;
+            latest_review_decision?: string | null;
+            latest_review_reason?: string | null;
+            latest_reviewer_name?: string | null;
+            /** Format: date-time */
+            latest_reviewed_at?: string | null;
+            /** @default false */
+            needs_rework: boolean;
         };
         ProjectSegmentPoolResponse: {
             project_id: string;

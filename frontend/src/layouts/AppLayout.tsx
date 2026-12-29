@@ -11,7 +11,6 @@ import {
   ProjectOutlined,
   QuestionCircleOutlined,
   SettingOutlined,
-  SoundOutlined,
   TeamOutlined,
   UserOutlined,
 } from "@ant-design/icons";
@@ -57,19 +56,19 @@ interface NavGroup {
 const NAV_GROUPS: NavGroup[] = [
   {
     key: "work",
-    label: "Làm việc hằng ngày",
+    label: "Công việc",
     items: [
       { key: "/", label: "Dashboard", icon: <DashboardOutlined />, roles: ["super_admin", "admin", "reviewer", "annotator"] },
       {
         key: "/queue",
-        label: "Các đoạn được giao",
+        label: "Việc của tôi",
         icon: <InboxOutlined />,
         roles: ["super_admin", "admin", "reviewer", "annotator"],
       },
       { key: "/editor", label: "Gán nhãn", icon: <AudioOutlined />, roles: ["super_admin", "admin", "reviewer", "annotator"] },
       {
         key: "/review",
-        label: "Duyệt chéo",
+        label: "Duyệt nhãn",
         icon: <CheckCircleOutlined />,
         roles: ["super_admin", "admin", "reviewer"],
       },
@@ -77,11 +76,11 @@ const NAV_GROUPS: NavGroup[] = [
   },
   {
     key: "manage",
-    label: "Quản lý dữ liệu",
+    label: "Quản lý",
     items: [
-      { key: "/projects", label: "Cài đặt Project", icon: <ProjectOutlined />, roles: ["super_admin", "admin"] },
-      { key: "/files", label: "Dữ liệu & Phân đoạn", icon: <FolderOpenOutlined />, roles: ["super_admin", "admin"] },
-      { key: "/exports", label: "QA & Export", icon: <ExportOutlined />, roles: ["super_admin", "admin"] },
+      { key: "/projects", label: "Quản lý Project", icon: <ProjectOutlined />, roles: ["super_admin", "admin"] },
+      { key: "/files", label: "File & Giao việc", icon: <FolderOpenOutlined />, roles: ["super_admin", "admin"] },
+      { key: "/exports", label: "Export dữ liệu", icon: <ExportOutlined />, roles: ["super_admin", "admin"] },
     ],
   },
   {
@@ -95,8 +94,7 @@ const NAV_GROUPS: NavGroup[] = [
         roles: ["super_admin", "admin", "reviewer", "annotator"],
         requiresAnyAdmin: true,
       },
-      { key: "/admin", label: "Hệ thống & Audit", icon: <SettingOutlined />, roles: ["super_admin", "admin"] },
-      { key: "/tts", label: "Tuyển chọn TTS", icon: <SoundOutlined />, roles: ["super_admin", "admin", "reviewer"] },
+      { key: "/admin", label: "Model & Audit log", icon: <SettingOutlined />, roles: ["super_admin", "admin"] },
       { key: "/guide", label: "Hướng dẫn", icon: <BookOutlined />, roles: ["super_admin", "admin", "reviewer", "annotator"] },
     ],
   },
@@ -104,14 +102,13 @@ const NAV_GROUPS: NavGroup[] = [
 
 const ROUTE_TITLES: Record<string, string> = {
   "/": "Dashboard",
-  "/queue": "Các đoạn được giao",
-  "/review": "Duyệt chéo",
-  "/projects": "Cài đặt Project",
-  "/files": "Dữ liệu & Phân đoạn",
-  "/exports": "QA & Export",
+  "/queue": "Việc của tôi",
+  "/review": "Duyệt nhãn",
+  "/projects": "Quản lý Project",
+  "/files": "File & Giao việc",
+  "/exports": "Export dữ liệu",
   "/accounts": "Tài khoản & Phân quyền",
-  "/admin": "Hệ thống & Audit",
-  "/tts": "Tuyển chọn TTS",
+  "/admin": "Model & Audit log",
   "/guide": "Hướng dẫn sử dụng",
 };
 
@@ -198,7 +195,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
     : location.pathname;
 
   const currentTitle = location.pathname.startsWith("/editor")
-    ? "Gán nhãn thoại (Editor)"
+    ? "Gán nhãn"
     : ROUTE_TITLES[location.pathname] ?? "ThinkLabel Studio";
 
   const handleChangePassword = async (values: {

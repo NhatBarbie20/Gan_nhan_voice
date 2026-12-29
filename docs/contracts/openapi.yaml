@@ -771,8 +771,13 @@ paths:
       parameters:
         - $ref: '#/components/parameters/SegmentId'
       responses:
-        '200': { description: Reopened }
+        '200':
+          description: Reopened
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReopenSegmentResponse' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
 
   /tasks/me:
     get:
@@ -795,10 +800,102 @@ paths:
         '201': { description: Task created }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /projects/{project_id}/reviews/queue:
+    get:
+      tags: [reviews]
+      summary: Hàng đợi các đoạn chờ duyệt chéo theo quyền
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - in: query
+          name: audio_id
+          schema: { type: string }
+      responses:
+        '200':
+          description: Review queue
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReviewQueueResponse' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /projects/{project_id}/reviews/overview:
+    get:
+      tags: [reviews]
+      summary: Tổng quan tải Reviewer (tích lũy), tỉ lệ Reject & đoạn khóa (Admin)
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      responses:
+        '200':
+          description: Review overview
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReviewOverviewResponse' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /projects/{project_id}/reviews/audio/{audio_id}/segments:
+    get:
+      tags: [reviews]
+      summary: Danh sách đoạn trong file kèm trạng thái đủ điều kiện điều phối duyệt (Admin)
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - in: path
+          name: audio_id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Review dispatch segments
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ReviewDispatchSegmentRow' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found }
+
+  /projects/{project_id}/reviews:dispatch:
+    post:
+      tags: [reviews]
+      summary: Chọn đoạn cần duyệt hoặc tự động chia đều theo tải tích lũy (Admin)
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DispatchReviewRequest' }
+      responses:
+        '200':
+          description: Dispatched
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DispatchReviewResponse' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /projects/{project_id}/reviews:reassign:
+    post:
+      tags: [reviews]
+      summary: Admin đổi / chia lại đoạn chờ duyệt sang Reviewer khác (chặn tự duyệt)
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReassignReviewRequest' }
+      responses:
+        '200':
+          description: Reassigned
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReassignReviewResponse' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
   /reviews:
     post:
       tags: [reviews]
-      summary: Approve hoặc Reject kèm lý do (chặn tự duyệt; ngưỡng Reject 20%)
+      summary: Approve, Sửa nhanh & Approve, hoặc Reject kèm lý do (chặn tự duyệt; ngưỡng Reject 20%)
       requestBody:
         required: true
         content:
@@ -806,7 +903,11 @@ paths:
             schema:
               $ref: '#/components/schemas/ReviewCreate'
       responses:
-        '201': { description: Review recorded }
+        '201':
+          description: Review recorded
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReviewDecisionResponse' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
 
@@ -1152,6 +1253,11 @@ components:
         assignee_id: { type: string, nullable: true }
         assignee_name: { type: string, nullable: true }
         assignee_email: { type: string, nullable: true }
+        latest_review_decision: { type: string, nullable: true }
+        latest_review_reason: { type: string, nullable: true }
+        latest_reviewer_name: { type: string, nullable: true }
+        latest_reviewed_at: { type: string, format: date-time, nullable: true }
+        needs_rework: { type: boolean, default: false }
         current_text: { type: string, nullable: true }
         text_spoken: { type: string, nullable: true }
         words:
@@ -1208,6 +1314,387 @@ components:
         segment_id: { type: string }
         decision: { type: string, enum: [approve, reject] }
         reason: { type: string, nullable: true }
+        edited_text: { type: string, nullable: true }
+        version: { type: integer, nullable: true }
+
+    ReviewerAssignmentBrief:
+      type: object
+      required: [reviewer_id, reviewer_name, reviewer_email, segment_count]
+      properties:
+        reviewer_id: { type: string }
+        reviewer_name: { type: string }
+        reviewer_email: { type: string }
+        segment_count: { type: integer }
+        in_review_count: { type: integer }
+        approved_count: { type: integer }
+        segment_ranges:
+          type: array
+          items: { type: string }
+
+    ReviewerFileProgress:
+      type: object
+      required: [audio_id, audio_name, assigned_in_review_count, approved_count, rejected_count, total_segments]
+      properties:
+        audio_id: { type: string }
+        audio_name: { type: string }
+        assigned_in_review_count: { type: integer }
+        approved_count: { type: integer }
+        rejected_count: { type: integer }
+        total_segments: { type: integer }
+        segment_ranges:
+          type: array
+          items: { type: string }
+
+    AnnotatorFileProgress:
+      type: object
+      required: [audio_id, audio_name, in_review_count, approved_count, rejected_count, accepted_count, total_reviewed_or_pending, reject_rate_pct, reject_threshold_pct, escalated_100pct, unassigned_in_review_count, reviewers]
+      properties:
+        audio_id: { type: string }
+        audio_name: { type: string }
+        in_review_count: { type: integer }
+        approved_count: { type: integer }
+        rejected_count: { type: integer }
+        accepted_count: { type: integer }
+        total_reviewed_or_pending: { type: integer }
+        reject_rate_pct: { type: number }
+        reject_threshold_pct: { type: number }
+        escalated_100pct: { type: boolean }
+        unassigned_in_review_count: { type: integer }
+        reviewers:
+          type: array
+          items: { $ref: '#/components/schemas/ReviewerAssignmentBrief' }
+
+    AnnotatorProgressRow:
+      type: object
+      required: [user_id, full_name, email, total_in_review, total_approved, total_rejected, reject_rate_pct, files]
+      properties:
+        user_id: { type: string }
+        full_name: { type: string }
+        email: { type: string }
+        total_in_review: { type: integer }
+        total_approved: { type: integer }
+        total_rejected: { type: integer }
+        reject_rate_pct: { type: number }
+        files:
+          type: array
+          items: { $ref: '#/components/schemas/AnnotatorFileProgress' }
+
+    ReviewFileDispatchRow:
+      type: object
+      required: [audio_id, audio_name, total_segments, labeled_eligible_count, in_review_count, unassigned_in_review_count, accepted_count, judged_editing_count, approved_count, editors, reviewer_allocations]
+      properties:
+        audio_id: { type: string }
+        audio_name: { type: string }
+        total_segments: { type: integer }
+        labeled_eligible_count: { type: integer }
+        in_review_count: { type: integer }
+        unassigned_in_review_count: { type: integer }
+        accepted_count: { type: integer }
+        judged_editing_count: { type: integer }
+        approved_count: { type: integer }
+        editors:
+          type: array
+          items: { type: string }
+        reviewer_allocations:
+          type: array
+          items: { $ref: '#/components/schemas/ReviewerAssignmentBrief' }
+
+    ReviewDispatchSegmentRow:
+      type: object
+      required: [segment_id, audio_id, seg_index, start_ms, end_ms, priority, status, needs_rework, review_eligible]
+      properties:
+        segment_id: { type: string }
+        audio_id: { type: string }
+        seg_index: { type: integer }
+        start_ms: { type: integer }
+        end_ms: { type: integer }
+        priority: { type: string }
+        status: { type: string }
+        verdict: { type: string, nullable: true }
+        current_text: { type: string, nullable: true }
+        asr_text: { type: string, nullable: true }
+        editor_id: { type: string, nullable: true }
+        editor_name: { type: string, nullable: true }
+        editor_email: { type: string, nullable: true }
+        reviewer_id: { type: string, nullable: true }
+        reviewer_name: { type: string, nullable: true }
+        reviewer_email: { type: string, nullable: true }
+        needs_rework: { type: boolean }
+        review_eligible: { type: boolean }
+        ineligible_reason: { type: string, nullable: true }
+
+    DispatchReviewRequest:
+      type: object
+      properties:
+        reviewer_ids:
+          type: array
+          items: { type: string }
+        segment_ids:
+          type: array
+          items: { type: string }
+        audio_ids:
+          type: array
+          items: { type: string }
+        scope:
+          type: string
+          enum: [in_review, all_labeled]
+          default: in_review
+        only_unassigned:
+          type: boolean
+          default: false
+
+    DispatchReviewResponse:
+      type: object
+      required: [project_id, dispatched_count, promoted_count, unassigned_count, skipped_self_review_count, assignments]
+      properties:
+        project_id: { type: string }
+        dispatched_count: { type: integer }
+        promoted_count: { type: integer }
+        unassigned_count: { type: integer }
+        skipped_self_review_count: { type: integer }
+        assignments:
+          type: array
+          items: { $ref: '#/components/schemas/ReviewerAssignmentBrief' }
+
+    BatchReviewStats:
+      type: object
+      required: [audio_id, editor_id, editor_name, total_segments, sampled_count, in_review_count, approved_count, accepted_count, rejected_count, reject_rate_pct, reject_threshold_pct, escalated_100pct]
+      properties:
+        audio_id: { type: string }
+        editor_id: { type: string }
+        editor_name: { type: string }
+        total_segments: { type: integer }
+        sampled_count: { type: integer }
+        in_review_count: { type: integer }
+        approved_count: { type: integer }
+        accepted_count: { type: integer }
+        rejected_count: { type: integer }
+        reject_rate_pct: { type: number }
+        reject_threshold_pct: { type: number }
+        escalated_100pct: { type: boolean }
+
+    LatestReviewInfo:
+      type: object
+      required: [id, decision, reviewer_id, reviewer_name]
+      properties:
+        id: { type: string }
+        decision: { type: string }
+        reason: { type: string, nullable: true }
+        reviewer_id: { type: string }
+        reviewer_name: { type: string }
+        created_at: { type: string, format: date-time, nullable: true }
+
+    ReviewQueueItem:
+      type: object
+      required: [segment_id, audio_id, audio_name, seg_index, audio_segment_count, channel, start_ms, end_ms, priority, status, version, batch_stats]
+      properties:
+        segment_id: { type: string }
+        audio_id: { type: string }
+        audio_name: { type: string }
+        seg_index: { type: integer }
+        audio_segment_count: { type: integer }
+        channel: { type: integer }
+        start_ms: { type: integer }
+        end_ms: { type: integer }
+        priority: { type: string }
+        status: { type: string }
+        version: { type: integer }
+        speaker_local: { type: string, nullable: true }
+        role: { type: string, nullable: true }
+        tags:
+          type: array
+          items: { type: string }
+        note: { type: string }
+        snr_db: { type: number, nullable: true }
+        asr_text: { type: string, nullable: true }
+        llm_text: { type: string, nullable: true }
+        current_text: { type: string, nullable: true }
+        asr_spoken: { type: string, nullable: true }
+        current_spoken: { type: string, nullable: true }
+        annotator_text: { type: string, nullable: true }
+        annotator_spoken: { type: string, nullable: true }
+        verdict: { type: string, nullable: true }
+        error_types:
+          type: array
+          items: { type: string }
+        wer_vs_final: { type: number, nullable: true }
+        editor_id: { type: string, nullable: true }
+        editor_name: { type: string, nullable: true }
+        editor_email: { type: string, nullable: true }
+        reviewer_id: { type: string, nullable: true }
+        reviewer_name: { type: string, nullable: true }
+        latest_review:
+          allOf: [{ $ref: '#/components/schemas/LatestReviewInfo' }]
+          nullable: true
+        batch_stats: { $ref: '#/components/schemas/BatchReviewStats' }
+
+    ReviewFileSummary:
+      type: object
+      required: [audio_id, audio_name, pending_count, approved_count, rejected_count, total_assigned]
+      properties:
+        audio_id: { type: string }
+        audio_name: { type: string }
+        pending_count: { type: integer }
+        approved_count: { type: integer }
+        rejected_count: { type: integer }
+        total_assigned: { type: integer }
+
+    ReviewQueueResponse:
+      type: object
+      required: [project_id, total_pending, total_completed, files, items]
+      properties:
+        project_id: { type: string }
+        total_pending: { type: integer }
+        total_completed: { type: integer }
+        files:
+          type: array
+          items: { $ref: '#/components/schemas/ReviewFileSummary' }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ReviewQueueItem' }
+        reviewed_items:
+          type: array
+          items: { $ref: '#/components/schemas/ReviewQueueItem' }
+
+    ReviewDecisionResponse:
+      type: object
+      required: [review_id, segment_id, audio_id, decision, segment_status, version, quick_fixed, escalated_to_100pct, escalated_segments_count, batch_stats]
+      properties:
+        review_id: { type: string }
+        segment_id: { type: string }
+        audio_id: { type: string }
+        decision: { type: string }
+        segment_status: { type: string }
+        version: { type: integer }
+        quick_fixed: { type: boolean }
+        escalated_to_100pct: { type: boolean }
+        escalated_segments_count: { type: integer }
+        batch_stats: { $ref: '#/components/schemas/BatchReviewStats' }
+
+    ReviewerWorkloadRow:
+      type: object
+      required: [user_id, full_name, email, role, cumulative_total_segments, reviewed_count, approved_count, rejected_count, open_in_review_count, reject_rate_pct]
+      properties:
+        user_id: { type: string }
+        full_name: { type: string }
+        email: { type: string }
+        role: { type: string }
+        cumulative_total_segments: { type: integer }
+        reviewed_count: { type: integer }
+        approved_count: { type: integer }
+        rejected_count: { type: integer }
+        open_in_review_count: { type: integer }
+        reject_rate_pct: { type: number }
+        files:
+          type: array
+          items: { $ref: '#/components/schemas/ReviewerFileProgress' }
+
+    ReviewBatchOverviewRow:
+      type: object
+      required: [audio_id, audio_name, editor_id, editor_name, editor_email, total_segments, accepted_count, in_review_count, approved_count, rejected_count, unassigned_in_review_count, reject_rate_pct, reject_threshold_pct, escalated_100pct, reviewers]
+      properties:
+        audio_id: { type: string }
+        audio_name: { type: string }
+        editor_id: { type: string }
+        editor_name: { type: string }
+        editor_email: { type: string }
+        total_segments: { type: integer }
+        accepted_count: { type: integer }
+        in_review_count: { type: integer }
+        approved_count: { type: integer }
+        rejected_count: { type: integer }
+        unassigned_in_review_count: { type: integer }
+        reject_rate_pct: { type: number }
+        reject_threshold_pct: { type: number }
+        escalated_100pct: { type: boolean }
+        reviewers:
+          type: array
+          items: { $ref: '#/components/schemas/ReviewerAssignmentBrief' }
+
+    ReopenableSegmentRow:
+      type: object
+      required: [segment_id, audio_id, audio_name, seg_index, start_ms, end_ms, status, priority]
+      properties:
+        segment_id: { type: string }
+        audio_id: { type: string }
+        audio_name: { type: string }
+        seg_index: { type: integer }
+        start_ms: { type: integer }
+        end_ms: { type: integer }
+        status: { type: string }
+        priority: { type: string }
+        current_text: { type: string, nullable: true }
+        editor_name: { type: string, nullable: true }
+        latest_reviewer_name: { type: string, nullable: true }
+        latest_reviewed_at: { type: string, format: date-time, nullable: true }
+
+    ReviewOverviewResponse:
+      type: object
+      required: [project_id, review_sampling, reviewer_workloads, batches, locked_segments]
+      properties:
+        project_id: { type: string }
+        review_sampling: { type: object, additionalProperties: true }
+        reviewer_workloads:
+          type: array
+          items: { $ref: '#/components/schemas/ReviewerWorkloadRow' }
+        annotator_progress:
+          type: array
+          items: { $ref: '#/components/schemas/AnnotatorProgressRow' }
+        dispatch_files:
+          type: array
+          items: { $ref: '#/components/schemas/ReviewFileDispatchRow' }
+        batches:
+          type: array
+          items: { $ref: '#/components/schemas/ReviewBatchOverviewRow' }
+        locked_segments:
+          type: array
+          items: { $ref: '#/components/schemas/ReopenableSegmentRow' }
+
+    ReassignReviewRequest:
+      type: object
+      required: [audio_id, reviewer_ids]
+      properties:
+        audio_id: { type: string }
+        editor_id: { type: string, nullable: true }
+        segment_ids:
+          type: array
+          items: { type: string }
+        reviewer_ids:
+          type: array
+          minItems: 1
+          items: { type: string }
+
+    ReassignReviewResponse:
+      type: object
+      required: [project_id, reassigned_count, assignments]
+      properties:
+        project_id: { type: string }
+        reassigned_count: { type: integer }
+        assignments:
+          type: array
+          items: { $ref: '#/components/schemas/ReviewerAssignmentBrief' }
+
+    ReopenSegmentResponse:
+      type: object
+      required: [segment_id, audio_id, status, version]
+      properties:
+        segment_id: { type: string }
+        audio_id: { type: string }
+        status: { type: string }
+        version: { type: integer }
+
+    SubmitAudioResponse:
+      type: object
+      required: [id, status, accepted_segments, in_review_segments, discarded_segments, assigned_reviewers]
+      properties:
+        id: { type: string }
+        status: { type: string }
+        accepted_segments: { type: integer }
+        in_review_segments: { type: integer }
+        discarded_segments: { type: integer }
+        assigned_reviewers:
+          type: array
+          items: { $ref: '#/components/schemas/ReviewerAssignmentBrief' }
 
     IngestSyncRequest:
       type: object
@@ -1329,6 +1816,9 @@ components:
         done_segment_count: { type: integer, default: 0 }
         remaining_segment_count: { type: integer, default: 0 }
         unassigned_segment_count: { type: integer, default: 0 }
+        rejected_segment_count: { type: integer, default: 0 }
+        in_review_segment_count: { type: integer, default: 0 }
+        approved_segment_count: { type: integer, default: 0 }
         assignments:
           type: array
           items: { $ref: '#/components/schemas/AudioAssignmentSummary' }
@@ -1524,6 +2014,11 @@ components:
         assignee_id: { type: string, nullable: true }
         assignee_name: { type: string, nullable: true }
         assignee_email: { type: string, nullable: true }
+        latest_review_decision: { type: string, nullable: true }
+        latest_review_reason: { type: string, nullable: true }
+        latest_reviewer_name: { type: string, nullable: true }
+        latest_reviewed_at: { type: string, format: date-time, nullable: true }
+        needs_rework: { type: boolean, default: false }
 
     ProjectSegmentPoolResponse:
       type: object

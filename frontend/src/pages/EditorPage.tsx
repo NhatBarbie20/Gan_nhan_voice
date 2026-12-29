@@ -42,11 +42,12 @@ import {
   SPEAKER_ROLE_OPTIONS,
 } from "../constants/labeling";
 import { useRolePreview } from "../context/RolePreviewContext";
-import { formatTimeVN } from "../utils/datetime";
+import { formatDateTimeVN, formatTimeVN } from "../utils/datetime";
 import { diffTranscriptWords } from "../utils/wordDiff";
 
 type AudioFileDetail = components["schemas"]["AudioFileDetail"];
 type AudioMediaResponse = components["schemas"]["AudioMediaResponse"];
+type SubmitAudioResponse = components["schemas"]["SubmitAudioResponse"];
 
 interface SegmentItem {
   id: string;
@@ -73,9 +74,14 @@ interface SegmentItem {
   audio_metrics?: Record<string, number>;
   model_version?: string | null;
   version: number;
+  latest_review_decision?: string | null;
+  latest_review_reason?: string | null;
+  latest_reviewer_name?: string | null;
+  latest_reviewed_at?: string | null;
+  needs_rework?: boolean;
 }
 
-type SegmentFilter = "all" | "red" | "pending";
+type SegmentFilter = "all" | "red" | "pending" | "rejected";
 
 const PRIORITY_TEXT: Record<string, string> = {
   red: "Đỏ",
@@ -96,10 +102,11 @@ function getSegNumber(seg: SegmentItem, fallbackIndex: number): number {
 }
 
 function getSegBadge(seg: SegmentItem): { label: string; color: string } {
+  if (seg.needs_rework) return { label: "Bị trả lại", color: "error" };
   if (seg.status === "discarded") return { label: "Loại bỏ", color: "error" };
-  if (seg.status === "accepted" || seg.status === "approved") {
-    return { label: "Đã nộp", color: "success" };
-  }
+  if (seg.status === "approved") return { label: "Đã duyệt", color: "success" };
+  if (seg.status === "in_review") return { label: "Chờ duyệt", color: "processing" };
+  if (seg.status === "accepted") return { label: "Chấp nhận", color: "cyan" };
   if (seg.verdict === "correct") return { label: "Đúng", color: "success" };
   if (seg.verdict === "incorrect") return { label: "Đã sửa", color: "warning" };
   if (seg.status === "editing") return { label: "Đang sửa", color: "processing" };
@@ -107,10 +114,12 @@ function getSegBadge(seg: SegmentItem): { label: string; color: string } {
 }
 
 function isSegDone(seg: SegmentItem): boolean {
+  if (seg.needs_rework) return false;
   return (
     seg.status === "discarded" ||
     seg.status === "accepted" ||
     seg.status === "approved" ||
+    seg.status === "in_review" ||
     Boolean(seg.verdict)
   );
 }
@@ -221,11 +230,13 @@ export default function EditorPage() {
   const counts = useMemo(() => {
     const done = segments.filter(isSegDone).length;
     const red = segments.filter((s) => s.priority === "red").length;
+    const rejected = segments.filter((s) => Boolean(s.needs_rework)).length;
     const pending = segments.length - done;
     return {
       total: segments.length,
       done,
       red,
+      rejected,
       pending,
       pct: segments.length > 0 ? Math.round((done / segments.length) * 100) : 0,
     };
@@ -234,6 +245,7 @@ export default function EditorPage() {
   const visibleSegments = useMemo(() => {
     if (filter === "red") return segments.filter((s) => s.priority === "red");
     if (filter === "pending") return segments.filter((s) => !isSegDone(s));
+    if (filter === "rejected") return segments.filter((s) => Boolean(s.needs_rework));
     return segments;
   }, [segments, filter]);
 
@@ -428,10 +440,21 @@ export default function EditorPage() {
 
   const submitMutation = useMutation({
     mutationFn: () =>
-      apiFetch(`/audio/${activeAudioId}:submit`, { method: "POST" }),
-    onSuccess: async () => {
-      notify("success", `Đã nộp file "${activeAudio?.name}"!`);
-      await invalidateAll();
+      apiFetch<SubmitAudioResponse>(`/audio/${activeAudioId}:submit`, { method: "POST" }),
+    onSuccess: async (res) => {
+      const reviewerSummary = (res.assigned_reviewers ?? [])
+        .map((r) => `${r.reviewer_name} (${r.segment_count}đ)`)
+        .join(", ");
+      const msg =
+        res.in_review_segments > 0
+          ? `Đã nộp: ${res.accepted_segments} đoạn chấp nhận, ${res.in_review_segments} đoạn chuyển duyệt chéo${reviewerSummary ? ` → ${reviewerSummary}` : ""}.`
+          : `Đã nộp file "${activeAudio?.name}" (${res.accepted_segments} đoạn chấp nhận)!`;
+      notify("success", msg);
+      await Promise.all([
+        invalidateAll(),
+        queryClient.invalidateQueries({ queryKey: ["review-queue", PROJECT_ID] }),
+        queryClient.invalidateQueries({ queryKey: ["my-queue"] }),
+      ]);
     },
     onError: (err: Error) => notify("error", err.message),
   });
@@ -545,7 +568,7 @@ export default function EditorPage() {
           description="Chưa có file audio/video nào trong project. Hãy upload hoặc quét Drop-zone để bắt đầu gán nhãn trên dữ liệu thật."
         >
           <Button type="primary" icon={<FolderOpenOutlined />} onClick={() => navigate("/files")}>
-            Tới File &amp; Pipeline
+            Mở File &amp; Giao việc
           </Button>
         </Empty>
       </Card>
@@ -615,7 +638,7 @@ export default function EditorPage() {
             onClick={() => invalidateAll()}
             loading={segmentsQuery.isFetching}
           >
-            Tải lại
+            Làm mới
           </Button>
           <Button
             icon={<LeftOutlined />}
@@ -740,7 +763,7 @@ export default function EditorPage() {
                 : "Chưa có đoạn thoại nào (Silero VAD không phát hiện lời nói hoặc file chưa chạy xong VAD)."
             }
           >
-            <Button onClick={() => navigate("/files")}>Xem chi tiết Pipeline</Button>
+            <Button onClick={() => navigate("/files")}>Xem tiến trình xử lý</Button>
           </Empty>
         </Card>
       ) : (
@@ -760,6 +783,9 @@ export default function EditorPage() {
                 style={{ marginBottom: 10 }}
                 options={[
                   { label: `Tất cả (${counts.total})`, value: "all" },
+                  ...(counts.rejected > 0
+                    ? [{ label: `Trả lại (${counts.rejected})`, value: "rejected" as const }]
+                    : []),
                   { label: `Đỏ (${counts.red})`, value: "red" },
                   { label: `Chưa (${counts.pending})`, value: "pending" },
                 ]}
@@ -814,6 +840,18 @@ export default function EditorPage() {
             {current && (
               <Card size="small" style={{ borderColor: "var(--color-border)", height: "100%" }}>
                 <Space direction="vertical" size={14} style={{ width: "100%" }}>
+                  {current.needs_rework && (
+                    <Alert
+                      type="error"
+                      showIcon
+                      message={`Bị trả lại bởi ${current.latest_reviewer_name || "Reviewer"}${current.latest_reviewed_at ? ` (${formatDateTimeVN(current.latest_reviewed_at)})` : ""}`}
+                      description={
+                        current.latest_review_reason
+                          ? `Lý do: "${current.latest_review_reason}". Hãy sửa hoặc nghe kỹ lại rồi bấm Đúng / Sai – đã sửa trước khi nộp lại.`
+                          : "Hãy kiểm tra và chấm lại đoạn này trước khi nộp."
+                      }
+                    />
+                  )}
                   {/* Inline quick playback strip right inside the editing card */}
                   <div
                     style={{
@@ -877,7 +915,7 @@ export default function EditorPage() {
                         onClick={handleDiscard}
                         aria-label="Loại bỏ đoạn"
                       >
-                        Loại bỏ
+                        Bỏ đoạn
                       </Button>
                     </Tooltip>
                   </div>
@@ -885,7 +923,7 @@ export default function EditorPage() {
                   <div>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
                       <Typography.Text strong style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
-                        Bản ASR gốc
+                        Gốc ASR
                       </Typography.Text>
                       <Space size={6} wrap>
                         {liveDiff.hasChanges && (
@@ -1001,7 +1039,7 @@ export default function EditorPage() {
                       htmlFor="final-transcript-input"
                       style={{ fontSize: 12, fontWeight: 700, color: "var(--color-text)" }}
                     >
-                      Bản chỉnh sửa
+                      Nội dung sửa
                     </label>
                     <Input.TextArea
                       id="final-transcript-input"
@@ -1035,7 +1073,7 @@ export default function EditorPage() {
                         loading={verdictMutation.isPending}
                         onClick={handleIncorrect}
                       >
-                        Sai – đã sửa
+                        Lưu sửa
                         <span className="kbd-hint" style={{ opacity: 0.85 }}>Ctrl+↵</span>
                       </Button>
                     </Tooltip>
@@ -1078,7 +1116,7 @@ export default function EditorPage() {
                 <Space direction="vertical" size={14} style={{ width: "100%" }}>
                   <div>
                     <label htmlFor="speaker-role-select" style={{ fontSize: 12, fontWeight: 600 }}>
-                      Role của {current.speaker_local ?? `ch${current.channel}`} (cả file)
+                      Vai trò {current.speaker_local ?? `ch${current.channel}`} (cả file)
                     </label>
                     <Select
                       id="speaker-role-select"
@@ -1096,7 +1134,7 @@ export default function EditorPage() {
                   </div>
 
                   <div>
-                    <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>Tag đoạn</div>
+                    <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>Nhãn đoạn</div>
                     <Space wrap size={6}>
                       {SEGMENT_TAG_OPTIONS.map((tag) => {
                         const active = (current.tags ?? []).includes(tag);

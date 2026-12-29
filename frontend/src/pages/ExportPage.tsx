@@ -90,7 +90,7 @@ export default function ExportPage() {
             loading={createExportMutation.isPending}
             onClick={() => createExportMutation.mutate()}
           >
-            Xuất Dataset (ZIP)
+            Export dữ liệu (ZIP)
           </Button>
         </Space>
       </div>
@@ -136,7 +136,7 @@ export default function ExportPage() {
 
       <Card
         size="small"
-        title={`Lịch sử snapshot đã xuất (${exportsQuery.data?.length ?? 0})`}
+        title={`Lịch sử Export (${exportsQuery.data?.length ?? 0})`}
         style={{ borderColor: "var(--color-border)" }}
       >
         <Table
@@ -145,7 +145,7 @@ export default function ExportPage() {
           rowKey="id"
           pagination={{ pageSize: 8 }}
           dataSource={exportsQuery.data ?? []}
-          locale={{ emptyText: "Chưa có snapshot nào. Bấm 'Xuất Dataset chuẩn (ZIP)' ở trên để tạo." }}
+          locale={{ emptyText: "Chưa có snapshot nào. Bấm 'Export dữ liệu (ZIP)' ở trên để tạo." }}
           columns={[
             {
               title: "ID",
@@ -159,7 +159,7 @@ export default function ExportPage() {
               key: "format",
               render: (f: string) => (
                 <Tag color={f === "master" ? "cyan" : "default"}>
-                  {f === "master" ? "Dataset chuẩn (master)" : f}
+                  {f === "master" ? "Bộ chuẩn (Master)" : f}
                 </Tag>
               ),
             },

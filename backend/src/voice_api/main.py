@@ -9,10 +9,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from voice_api.api.routers.auth import router as auth_router
 from voice_api.api.routers.health import router as health_router
 from voice_api.api.routers.ingest import router as ingest_router
+from voice_api.api.routers.reviews import router as reviews_router
 from voice_api.api.routers.stubs import (
     audio_router,
     models_router,
-    reviews_router,
     segments_router,
     tasks_router,
     tts_router,

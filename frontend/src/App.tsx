@@ -18,7 +18,6 @@ const {
   ExportPage,
   AccountsPage,
   AdminConsolePage,
-  TtsPlaceholderPage,
   GuidePage,
 } = lazyPages;
 
@@ -163,14 +162,6 @@ export function App() {
                           element={
                             <RequireRole allowed={["super_admin", "admin"]}>
                               <ExportPage />
-                            </RequireRole>
-                          }
-                        />
-                        <Route
-                          path="/tts"
-                          element={
-                            <RequireRole allowed={["super_admin", "admin", "reviewer"]}>
-                              <TtsPlaceholderPage />
                             </RequireRole>
                           }
                         />

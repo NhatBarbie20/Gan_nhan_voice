@@ -51,7 +51,7 @@ export const ROLE_WORKFLOWS: RoleWorkflow[] = [
     title: "Annotator (Người gán nhãn)",
     tagline: "Nghe audio, sửa transcript máy sinh, chấm Đúng/Sai cho ASR và nộp file.",
     startRoute: "/queue",
-    startLabel: "Mở Các đoạn được giao",
+    startLabel: "Mở Việc của tôi",
     steps: [
       { title: "Nhận file được giao", description: "Vào Các đoạn được giao, chọn file có nhiều đoạn Đỏ hoặc sắp tới hạn." },
       { title: "Gán role cho speaker", description: "Nghe 1 đoạn đầu và gán role (Bác sĩ/Bệnh nhân/Người nhà) bằng Alt+1..3 — áp dụng cho cả file." },
@@ -65,7 +65,7 @@ export const ROLE_WORKFLOWS: RoleWorkflow[] = [
     title: "Reviewer (Người duyệt chéo)",
     tagline: "Kiểm tra diff các đoạn được lấy mẫu (không bao giờ duyệt đoạn chính mình sửa).",
     startRoute: "/review",
-    startLabel: "Mở hàng đợi duyệt chéo",
+    startLabel: "Mở Duyệt nhãn",
     steps: [
       { title: "Xem hàng đợi duyệt", description: "Vào Duyệt chéo hoặc Các đoạn được giao để xem các đoạn được hệ thống giao." },
       { title: "So sánh diff theo dạng đọc", description: "Đọc phần tô đỏ gạch ngang (bị xóa) và xanh lá (được thêm). Có thể chuyển qua so với bản LLM." },
@@ -121,7 +121,7 @@ export const SCREEN_GUIDES: ScreenGuide[] = [
   {
     id: "queue",
     route: "/queue",
-    title: "Các đoạn được giao",
+    title: "Việc của tôi",
     summary: "Danh sách file cần gán nhãn, đoạn cần duyệt chéo và tab Lịch sử thao tác cá nhân.",
     roles: ["reviewer", "annotator", "admin"],
     guideHash: "screens",
@@ -137,7 +137,7 @@ export const SCREEN_GUIDES: ScreenGuide[] = [
   {
     id: "editor",
     route: "/editor",
-    title: "Editor (Gán nhãn thoại)",
+    title: "Gán nhãn",
     summary: "Màn hình làm việc chính: nghe audio theo đoạn, sửa transcript, chấm Đúng/Sai ASR và cắt ghép.",
     roles: ["super_admin", "admin", "reviewer", "annotator"],
     guideHash: "rules",
@@ -145,7 +145,7 @@ export const SCREEN_GUIDES: ScreenGuide[] = [
       "Chọn đoạn ở danh sách trái (dùng bộ lọc 'Chỉ Đỏ' để ưu tiên đoạn khó).",
       "Nghe lại bằng nút Phát hoặc Ctrl+Space; có thể bấm trực tiếp vào từng từ ở dòng Gợi ý LLM để phát đoạn âm tương ứng.",
       "Sửa văn bản tại ô 'Bản cuối'. Nếu cần xem/so sánh dạng đọc không dấu câu, mở mục 'Dạng đọc chuẩn hóa'.",
-      "Bấm Đúng (Ctrl+Shift+Enter) nếu máy nghe không sai từ nào, hoặc chọn loại lỗi rồi bấm Sai – đã sửa (Ctrl+Enter).",
+      "Bấm Đúng (Ctrl+Shift+Enter) nếu máy nghe không sai từ nào, hoặc chọn loại lỗi rồi bấm Lưu sửa (Ctrl+Enter).",
       "Gán role cho speaker một lần ở cột phải (áp dụng cho cả file). Khi tất cả đoạn đã xử lý xong, bấm Nộp file.",
     ],
     tips: [
@@ -165,28 +165,30 @@ export const SCREEN_GUIDES: ScreenGuide[] = [
   {
     id: "review",
     route: "/review",
-    title: "Duyệt chéo",
-    summary: "Kiểm tra nhanh phần khác biệt (diff) giữa bản người sửa và bản ASR gốc để Approve hoặc Reject.",
+    title: "Duyệt nhãn",
+    summary: "Kiểm tra diff 2 dòng giữa bản ASR gốc và bản Annotator sửa; hỗ trợ Sửa nhanh & Approve, Reject kèm lý do, và tab Điều phối & Mở khóa cho Admin.",
     roles: ["super_admin", "admin", "reviewer"],
     guideHash: "rules",
     steps: [
-      "Chọn chế độ so sánh: 'So với ASR gốc (dạng đọc)' hoặc 'So với bản LLM'.",
-      "Kiểm tra các từ tô đỏ gạch ngang (bị xóa) và xanh lá (được thêm).",
-      "Nhấn A để Approve và chuyển sang đoạn kế; nếu sai, chọn nhanh lý do hoặc gõ lý do rồi nhấn R để Reject.",
+      "Chọn chế độ so sánh: 'So với ASR gốc', 'Dạng đọc' hoặc 'So với LLM' để kiểm tra phần tô đỏ gạch ngang (xóa) và xanh lá (thêm).",
+      "Nhấn A để Duyệt; nếu chỉ sai chính tả nhỏ, sửa trực tiếp ở ô Chỉnh sửa nhanh rồi bấm Lưu & Duyệt (hệ thống giữ nguyên bản cũ của Annotator).",
+      "Nếu cần trả lại, chọn nhanh lỗi thường gặp hoặc nhập lý do cụ thể rồi nhấn R để Trả lại (đoạn quay về hàng đợi của Annotator).",
+      "Admin/Super admin dùng tab 'Phân công duyệt' để chọn Reviewer, mở rộng từng file để tích chọn đoạn cần duyệt hoặc bấm 'Chia đều tự động' (cân bằng theo tổng tích lũy), xem tiến độ theo Reviewer/Annotator và mở lại đoạn đã khóa.",
     ],
     tips: [
-      "Hệ thống luôn chặn tự duyệt: bạn sẽ không thấy đoạn do chính mình sửa.",
+      "Hệ thống chặn tự duyệt ở tầng API cho MỌI vai trò (kể cả Admin/Super admin không duyệt đoạn chính mình sửa).",
     ],
     shortcuts: [
+      { keys: "Ctrl+Space", action: "Phát / dừng đoạn đang duyệt" },
       { keys: "A", action: "Approve & sang đoạn tiếp" },
-      { keys: "R", action: "Reject (yêu cầu có lý do)" },
+      { keys: "R", action: "Reject (bắt buộc có lý do)" },
     ],
-    warning: "Nếu tỉ lệ Reject trong mẫu của một file vượt 20%, hệ thống tự động yêu cầu duyệt 100% toàn bộ file đó.",
+    warning: "Nếu tỉ lệ Reject của một Annotator trên file vượt 20%, hệ thống tự động kéo 100% đoạn còn lại của riêng Annotator đó trên file lên duyệt (không phạt lây Annotator khác).",
   },
   {
     id: "projects",
     route: "/projects",
-    title: "Project & Cài đặt",
+    title: "Quản lý Project",
     summary: "Cấu hình nhãn role/tag, tham số cắt đoạn VAD, tỉ lệ lấy mẫu duyệt và chọn model cục bộ.",
     roles: ["super_admin", "admin"],
     guideHash: "screens",
@@ -202,7 +204,7 @@ export const SCREEN_GUIDES: ScreenGuide[] = [
   {
     id: "files",
     route: "/files",
-    title: "Dữ liệu & Phân đoạn",
+    title: "File & Giao việc",
     summary: "Nhập dữ liệu, theo dõi 6 bước pipeline và phân công Annotator theo từng đoạn thoại đã cắt.",
     roles: ["super_admin", "admin"],
     guideHash: "screens",
@@ -221,7 +223,7 @@ export const SCREEN_GUIDES: ScreenGuide[] = [
   {
     id: "exports",
     route: "/exports",
-    title: "QA & Export Dataset",
+    title: "Export dữ liệu",
     summary: "Xuất dataset chuẩn hóa (STT JSONL, Diarization RTTM+UEM, CSV đánh giá ASR) kèm manifest.json.",
     roles: ["super_admin", "admin"],
     guideHash: "screens",
@@ -255,31 +257,16 @@ export const SCREEN_GUIDES: ScreenGuide[] = [
   {
     id: "admin",
     route: "/admin",
-    title: "Hệ thống & Audit",
+    title: "Model & Audit log",
     summary: "Theo dõi trạng thái runtime các model cục bộ/API và tra cứu Audit log theo múi giờ GMT+7.",
     roles: ["super_admin", "admin"],
     guideHash: "screens",
     steps: [
-      "Tab Cấu hình model: kiểm tra trạng thái sẵn sàng của VAD, ASR, Diarization và LLM.",
+      "Tab Trạng thái Model: kiểm tra trạng thái sẵn sàng của VAD, ASR, Diarization và LLM.",
       "Tab Audit log: lọc thao tác sửa, duyệt, phân quyền, export để truy vết (hiển thị theo giờ Việt Nam GMT+7).",
     ],
     tips: [
       "Để tạo, khóa hoặc phân đa project cho tài khoản, hãy mở trang Tài khoản & Phân quyền (/accounts).",
-    ],
-  },
-  {
-    id: "tts",
-    route: "/tts",
-    title: "TTS (Lộ trình v1.1)",
-    summary: "Xem trước giao diện tuyển chọn tập TTS sạch và chấm điểm MOS / so sánh A-B mù.",
-    roles: ["super_admin", "admin", "reviewer"],
-    guideHash: "screens",
-    steps: [
-      "Ở v1.1, hệ thống lọc các đoạn đã duyệt đạt tiêu chí sạch (1 speaker, không overlap, SNR ≥ 30 dB, 1–15s, ≥ 22,05 kHz).",
-      "Reviewer nghe và chấm độ tự nhiên MOS 1–5 hoặc chọn A/B mà không biết model nào tạo ra audio.",
-    ],
-    tips: [
-      "TTS không thuộc phạm vi go-live v1.0, nhưng schema DB đã chuẩn bị sẵn bảng tts_eval_sets và tts_ratings.",
     ],
   },
 ];

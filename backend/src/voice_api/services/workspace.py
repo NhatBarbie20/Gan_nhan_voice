@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 from collections import Counter
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -27,6 +28,7 @@ from voice_api.db.models import (
     FileSpeaker,
     Job,
     Project,
+    Review,
     Segment,
     Task,
     Transcript,
@@ -36,6 +38,7 @@ from voice_api.services.ingest import (
     AudioNotFoundError,
     ProjectNotFoundError,
     SegmentDetailResponse,
+    compute_needs_rework_ids,
 )
 from voice_api.services.pipeline_runner import (
     PIPELINE_STEPS,
@@ -43,6 +46,7 @@ from voice_api.services.pipeline_runner import (
     _resolve_local_wav_16k,
     compute_wav_peaks,
 )
+from voice_api.services.reviews import ReviewerAssignmentBrief, ReviewService
 from voice_api.services.storage import MinioStorageService
 
 
@@ -224,7 +228,9 @@ class SubmitAudioResponse(BaseModel):
     id: str
     status: str
     accepted_segments: int
+    in_review_segments: int = 0
     discarded_segments: int
+    assigned_reviewers: list[ReviewerAssignmentBrief] = Field(default_factory=list)
 
 
 def _parse_s3_uri(uri: str) -> tuple[str, str] | None:
@@ -281,6 +287,16 @@ class WorkspaceService:
             .all()
         )
         seg_index = next((idx for idx, sid in enumerate(ordered_ids, start=1) if sid == seg.id), 0)
+        latest_rev = (
+            self.db.execute(
+                select(Review)
+                .where(Review.segment_id == seg.id)
+                .order_by(Review.created_at.desc(), Review.id.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+        )
+        lr_user = self.db.get(User, latest_rev.reviewer_id) if latest_rev else None
+        needs_rework = seg.id in compute_needs_rework_ids(self.db, [seg])
         return SegmentDetailResponse(
             id=seg.id,
             audio_id=seg.audio_id,
@@ -306,6 +322,13 @@ class WorkspaceService:
             audio_metrics=dict(seg.audio_metrics or {}),
             model_version=asr_tr.model_version if asr_tr else None,
             version=seg.version,
+            latest_review_decision=latest_rev.decision if latest_rev else None,
+            latest_review_reason=latest_rev.reason if latest_rev else None,
+            latest_reviewer_name=(lr_user.full_name or lr_user.email)
+            if lr_user
+            else (latest_rev.reviewer_id if latest_rev else None),
+            latest_reviewed_at=ensure_utc(latest_rev.created_at) if latest_rev else None,
+            needs_rework=needs_rework,
         )
 
     def get_project_stats(
@@ -764,14 +787,30 @@ class WorkspaceService:
                 .limit(1)
             ).scalar_one_or_none()
         )
+        is_rework = seg.id in compute_needs_rework_ids(self.db, [seg])
         if (
-            latest_judgement is not None
+            not is_rework
+            and latest_judgement is not None
             and latest_judgement.verdict == payload.verdict
             and list(latest_judgement.error_types or []) == error_types
             and (cur_tr.text if cur_tr else "") == final_text
         ):
             # Idempotent no-op: avoid appending duplicate transcripts/judgements on double click.
             return self._segment_to_detail(seg)
+
+        work_ts = utc_now()
+        if is_rework:
+            latest_rev = (
+                self.db.execute(
+                    select(Review)
+                    .where(Review.segment_id == seg.id)
+                    .order_by(Review.created_at.desc(), Review.id.desc())
+                    .limit(1)
+                ).scalar_one_or_none()
+            )
+            rev_dt = ensure_utc(latest_rev.created_at) if latest_rev else None
+            if rev_dt is not None and work_ts <= rev_dt:
+                work_ts = rev_dt + timedelta(microseconds=1000)
 
         tr = Transcript(
             segment_id=seg.id,
@@ -781,6 +820,7 @@ class WorkspaceService:
             words=[],
             aligned_by="manual",
             created_by=actor_id,
+            created_at=work_ts,
         )
         self.db.add(tr)
         self.db.flush()
@@ -792,6 +832,7 @@ class WorkspaceService:
                 error_types=error_types,
                 wer_vs_final=wer,
                 user_id=actor_id,
+                created_at=work_ts,
             )
         )
         seg.current_transcript_id = tr.id
@@ -855,14 +896,20 @@ class WorkspaceService:
                 "Vui lòng hoàn thành trước khi nộp file."
             )
 
-        accepted = 0
-        discarded = 0
-        for s in segs:
-            if s.status == "discarded":
-                discarded += 1
-            else:
-                s.status = "accepted"
-                accepted += 1
+        needs_rework_ids = compute_needs_rework_ids(self.db, segs)
+        if needs_rework_ids:
+            raise SubmitBlockedError(
+                f"Còn {len(needs_rework_ids)} đoạn bị Reviewer trả lại chưa sửa/chấm lại. "
+                "Vui lòng kiểm tra và lưu lại trước khi nộp."
+            )
+
+        accepted, in_review, discarded, assigned_reviewers = ReviewService(
+            self.db
+        ).sample_and_assign_on_submit(
+            audio=audio,
+            submitter_id=actor_id,
+            submitted_segments=segs,
+        )
 
         if allowed_segment_ids is not None and actor_id:
             my_open_tasks = (
@@ -894,11 +941,7 @@ class WorkspaceService:
             for task in open_tasks:
                 task.state = "done"
 
-        all_done = all(
-            s.status in {"accepted", "approved", "discarded"} for s in all_segs
-        )
-        if allowed_segment_ids is None or all_done:
-            audio.status = "done"
+        if audio.status == "done":
             audio.submitted_at = utc_now()
 
         self.db.add(
@@ -908,7 +951,15 @@ class WorkspaceService:
                 entity="audio_file",
                 entity_id=audio.id,
                 action="submit" if allowed_segment_ids is None else "submit_slice",
-                after={"accepted_segments": accepted, "discarded_segments": discarded},
+                after={
+                    "accepted_segments": accepted,
+                    "in_review_segments": in_review,
+                    "discarded_segments": discarded,
+                    "assigned_reviewers": [
+                        {"id": r.reviewer_id, "count": r.segment_count}
+                        for r in assigned_reviewers
+                    ],
+                },
             )
         )
         self.db.commit()
@@ -916,7 +967,9 @@ class WorkspaceService:
             id=audio.id,
             status=audio.status,
             accepted_segments=accepted,
+            in_review_segments=in_review,
             discarded_segments=discarded,
+            assigned_reviewers=assigned_reviewers,
         )
 
     def update_speaker_role(

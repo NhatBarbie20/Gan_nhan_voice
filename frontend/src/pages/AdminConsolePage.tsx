@@ -97,7 +97,7 @@ export default function AdminConsolePage() {
           items={[
             {
               key: "models",
-              label: `Cấu hình model (${modelsQuery.data?.length ?? 0})`,
+              label: `Trạng thái Model (${modelsQuery.data?.length ?? 0})`,
               children: (
                 <Space direction="vertical" size={10} style={{ width: "100%" }}>
                   {modelsQuery.isError && (

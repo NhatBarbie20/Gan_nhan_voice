@@ -14,7 +14,6 @@ models_router = APIRouter(prefix="/models", tags=["models"])
 audio_router = APIRouter(prefix="/audio", tags=["audio"])
 segments_router = APIRouter(prefix="/segments", tags=["segments"])
 tasks_router = APIRouter(prefix="/tasks", tags=["tasks"])
-reviews_router = APIRouter(prefix="/reviews", tags=["reviews"])
 tts_router = APIRouter(prefix="/tts", tags=["tts"])
 
 
@@ -48,11 +47,6 @@ def merge_segments() -> None:
     _not_implemented("POST /segments:merge")
 
 
-@segments_router.post("/{segment_id}:reopen")
-def reopen_segment(segment_id: str) -> None:
-    _not_implemented(f"POST /segments/{segment_id}:reopen")
-
-
 @tasks_router.get("/me")
 def my_tasks() -> None:
     _not_implemented("GET /tasks/me")
@@ -61,11 +55,6 @@ def my_tasks() -> None:
 @tasks_router.post("")
 def create_task() -> None:
     _not_implemented("POST /tasks")
-
-
-@reviews_router.post("")
-def submit_review() -> None:
-    _not_implemented("POST /reviews")
 
 
 @tts_router.post("/eval-sets")

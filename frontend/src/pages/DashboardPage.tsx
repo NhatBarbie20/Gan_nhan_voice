@@ -109,7 +109,7 @@ export default function DashboardPage() {
               icon={<FolderOpenOutlined />}
               onClick={() => navigate("/files")}
             >
-              {totalFiles === 0 ? "Nhập file đầu tiên" : "File & Phân công"}
+              {totalFiles === 0 ? "Thêm file đầu tiên" : "File & Giao việc"}
             </Button>
           )}
           {!isAdmin && (
@@ -117,7 +117,7 @@ export default function DashboardPage() {
               icon={<AudioOutlined />}
               onClick={() => navigate("/queue")}
             >
-              Hàng đợi
+              Việc của tôi
             </Button>
           )}
           {latestReadyFile && (
@@ -126,7 +126,7 @@ export default function DashboardPage() {
               icon={<AudioOutlined />}
               onClick={() => navigate(`/editor/${latestReadyFile.id}`)}
             >
-              Mở Editor
+              Gán nhãn ngay
             </Button>
           )}
         </Space>
@@ -343,7 +343,7 @@ export default function DashboardPage() {
                       icon={<AudioOutlined />}
                       onClick={() => navigate(`/editor/${row.id}`)}
                     >
-                      Editor
+                      Gán nhãn
                     </Button>
                   ),
                 },

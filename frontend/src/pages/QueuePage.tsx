@@ -1,4 +1,4 @@
-import { AudioOutlined, FolderOpenOutlined, ReloadOutlined } from "@ant-design/icons";
+import { AudioOutlined, CheckCircleOutlined, FolderOpenOutlined, ReloadOutlined } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Card, Empty, Space, Table, Tabs, Tag } from "antd";
 import { useNavigate } from "react-router-dom";
@@ -10,10 +10,13 @@ import { formatDateTimeVN, formatDateVN } from "../utils/datetime";
 
 type AudioFileDetail = components["schemas"]["AudioFileDetail"];
 type AuditLogEntry = components["schemas"]["AuditLogEntry"];
+type ReviewQueueResponse = components["schemas"]["ReviewQueueResponse"];
 
 const STATUS_TAG: Record<string, { label: string; color: string }> = {
   pending: { label: "Đang xử lý", color: "processing" },
   todo: { label: "Sẵn sàng gán", color: "cyan" },
+  editing: { label: "Đang sửa", color: "processing" },
+  in_review: { label: "Chờ duyệt", color: "gold" },
   done: { label: "Đã nộp", color: "success" },
   failed: { label: "Lỗi", color: "error" },
 };
@@ -22,10 +25,19 @@ export default function QueuePage() {
   const navigate = useNavigate();
   const { activeProjectId, role } = useAuth();
   const isAdmin = role === "super_admin" || role === "admin";
+  const canReview = role === "super_admin" || role === "admin" || role === "reviewer";
 
   const queueQuery = useQuery<AudioFileDetail[]>({
     queryKey: ["my-queue", activeProjectId],
     queryFn: () => apiFetch<AudioFileDetail[]>(`/me/queue?project_id=${activeProjectId}`),
+    retry: 1,
+  });
+
+  const reviewQueueQuery = useQuery<ReviewQueueResponse>({
+    queryKey: ["review-queue", activeProjectId],
+    queryFn: () =>
+      apiFetch<ReviewQueueResponse>(`/projects/${activeProjectId}/reviews/queue`),
+    enabled: Boolean(activeProjectId && canReview),
     retry: 1,
   });
 
@@ -36,8 +48,13 @@ export default function QueuePage() {
   });
 
   const allFiles = queueQuery.data ?? [];
-  const todoFiles = allFiles.filter((f) => f.status !== "done");
-  const doneFiles = allFiles.filter((f) => f.status === "done");
+  const todoFiles = allFiles.filter(
+    (f) => f.status !== "done" || (f.rejected_segment_count ?? 0) > 0,
+  );
+  const doneFiles = allFiles.filter(
+    (f) => f.status === "done" && (f.rejected_segment_count ?? 0) === 0,
+  );
+  const reviewPending = reviewQueueQuery.data?.total_pending ?? 0;
 
   return (
     <Space direction="vertical" size={16} style={{ width: "100%" }}>
@@ -45,14 +62,24 @@ export default function QueuePage() {
         <Space size={6}>
           <Tag color="cyan" style={{ marginInlineEnd: 0 }}>{todoFiles.length} đang chờ</Tag>
           <Tag color="success" style={{ marginInlineEnd: 0 }}>{doneFiles.length} đã nộp</Tag>
+          {canReview && reviewPending > 0 && (
+            <Tag color="warning" style={{ marginInlineEnd: 0 }}>
+              {reviewPending} chờ duyệt chéo
+            </Tag>
+          )}
         </Space>
         <Button
           icon={<ReloadOutlined />}
           onClick={() => {
             queueQuery.refetch();
             historyQuery.refetch();
+            if (canReview) reviewQueueQuery.refetch();
           }}
-          loading={queueQuery.isFetching || historyQuery.isFetching}
+          loading={
+            queueQuery.isFetching ||
+            historyQuery.isFetching ||
+            reviewQueueQuery.isFetching
+          }
         >
           Làm mới
         </Button>
@@ -67,7 +94,7 @@ export default function QueuePage() {
           items={[
             {
               key: "todo",
-              label: `Cần làm (${todoFiles.length})`,
+              label: `Cần gán nhãn (${todoFiles.length})`,
               children: (
                 <Table
                   size="small"
@@ -83,7 +110,7 @@ export default function QueuePage() {
                       >
                         {isAdmin && (
                           <Button type="primary" icon={<FolderOpenOutlined />} onClick={() => navigate("/files")}>
-                            Tới File &amp; Phân công
+                            Mở File &amp; Giao việc
                           </Button>
                         )}
                       </Empty>
@@ -136,9 +163,25 @@ export default function QueuePage() {
                       title: "Trạng thái",
                       dataIndex: "status",
                       key: "status",
-                      render: (s: string) => {
+                      render: (s: string, row) => {
                         const meta = STATUS_TAG[s] ?? { label: s, color: "default" };
-                        return <Tag color={meta.color}>{meta.label}</Tag>;
+                        return (
+                          <Space wrap size={4}>
+                            <Tag color={meta.color} style={{ marginInlineEnd: 0 }}>
+                              {meta.label}
+                            </Tag>
+                            {(row.rejected_segment_count ?? 0) > 0 && (
+                              <Tag color="error" style={{ marginInlineEnd: 0 }}>
+                                Bị trả lại ({row.rejected_segment_count}đ)
+                              </Tag>
+                            )}
+                            {(row.in_review_segment_count ?? 0) > 0 && (
+                              <Tag color="gold" style={{ marginInlineEnd: 0 }}>
+                                Chờ duyệt ({row.in_review_segment_count}đ)
+                              </Tag>
+                            )}
+                          </Space>
+                        );
                       },
                     },
                     {
@@ -152,7 +195,7 @@ export default function QueuePage() {
                           icon={<AudioOutlined />}
                           onClick={() => navigate(`/editor/${row.id}`)}
                         >
-                          Mở Editor
+                          Bắt đầu gán
                         </Button>
                       ),
                     },
@@ -217,9 +260,75 @@ export default function QueuePage() {
                 />
               ),
             },
+            ...(canReview
+              ? [
+                  {
+                    key: "to-review",
+                    label: `Cần duyệt (${reviewPending})`,
+                    children: (
+                      <Table
+                        size="small"
+                        loading={reviewQueueQuery.isLoading}
+                        rowKey="audio_id"
+                        pagination={{ pageSize: 10 }}
+                        dataSource={(reviewQueueQuery.data?.files ?? []).filter(
+                          (f) => f.pending_count > 0,
+                        )}
+                        locale={{
+                          emptyText: "Hiện không có đoạn nào chờ bạn duyệt chéo.",
+                        }}
+                        columns={[
+                          {
+                            title: "File",
+                            dataIndex: "audio_name",
+                            key: "audio_name",
+                            render: (v: string) => <span className="mono">{v}</span>,
+                          },
+                          {
+                            title: "Chờ duyệt",
+                            dataIndex: "pending_count",
+                            key: "pending_count",
+                            align: "right",
+                            width: 120,
+                            render: (v: number) => (
+                              <Tag color="warning" style={{ marginInlineEnd: 0 }}>
+                                <span className="mono">{v} đoạn</span>
+                              </Tag>
+                            ),
+                          },
+                          {
+                            title: "Đã duyệt",
+                            dataIndex: "approved_count",
+                            key: "approved_count",
+                            align: "right",
+                            width: 110,
+                            render: (v: number) => <span className="mono">{v} đoạn</span>,
+                          },
+                          {
+                            title: "Hành động",
+                            key: "open_review",
+                            align: "right",
+                            width: 160,
+                            render: () => (
+                              <Button
+                                type="primary"
+                                size="small"
+                                icon={<CheckCircleOutlined />}
+                                onClick={() => navigate("/review")}
+                              >
+                                Bắt đầu duyệt
+                              </Button>
+                            ),
+                          },
+                        ]}
+                      />
+                    ),
+                  },
+                ]
+              : []),
             {
               key: "history",
-              label: `Lịch sử của tôi (${historyQuery.data?.length ?? 0})`,
+              label: `Lịch sử (${historyQuery.data?.length ?? 0})`,
               children: (
                 <Table
                   size="small"

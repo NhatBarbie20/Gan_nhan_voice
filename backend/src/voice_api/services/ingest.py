@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from vn_voice_shared.contracts import classify_media_kind, is_supported_media
 
 from voice_api.core.config import Settings
-from voice_api.db.base import UtcDatetime
+from voice_api.db.base import UtcDatetime, ensure_utc
 from voice_api.db.models import (
     AsrJudgement,
     AudioFile,
@@ -140,6 +140,9 @@ class AudioFileDetailResponse(BaseModel):
     done_segment_count: int = 0
     remaining_segment_count: int = 0
     unassigned_segment_count: int = 0
+    rejected_segment_count: int = 0
+    in_review_segment_count: int = 0
+    approved_segment_count: int = 0
     assignments: list[AudioAssignmentSummary] = Field(default_factory=list)
     created_at: UtcDatetime | None = None
     segment_count: int = 0
@@ -176,6 +179,11 @@ class SegmentDetailResponse(BaseModel):
     assignee_id: str | None = None
     assignee_name: str | None = None
     assignee_email: str | None = None
+    latest_review_decision: str | None = None
+    latest_review_reason: str | None = None
+    latest_reviewer_name: str | None = None
+    latest_reviewed_at: UtcDatetime | None = None
+    needs_rework: bool = False
 
 
 class ProjectSegmentPoolItem(BaseModel):
@@ -196,6 +204,11 @@ class ProjectSegmentPoolItem(BaseModel):
     assignee_id: str | None = None
     assignee_name: str | None = None
     assignee_email: str | None = None
+    latest_review_decision: str | None = None
+    latest_review_reason: str | None = None
+    latest_reviewer_name: str | None = None
+    latest_reviewed_at: UtcDatetime | None = None
+    needs_rework: bool = False
 
 
 class ProjectSegmentPoolResponse(BaseModel):
@@ -322,6 +335,59 @@ def _format_segment_ranges(indices: list[int]) -> list[str]:
     return ranges
 
 
+def compute_needs_rework_ids(
+    db: Session,
+    segs: list[Segment],
+) -> set[str]:
+    """Segments in `editing` with a reject review newer than latest judgement/human edit."""
+    editing_ids = [s.id for s in segs if s.status == "editing"]
+    if not editing_ids:
+        return set()
+
+    rev_rows = (
+        db.execute(
+            select(Review)
+            .where(Review.segment_id.in_(editing_ids))
+            .order_by(Review.created_at.desc(), Review.id.desc())
+        )
+        .scalars()
+        .all()
+    )
+    latest_rev: dict[str, Review] = {}
+    for r in rev_rows:
+        latest_rev.setdefault(r.segment_id, r)
+    rejected_ids = [sid for sid, r in latest_rev.items() if r.decision == "reject"]
+    if not rejected_ids:
+        return set()
+
+    latest_work: dict[str, Any] = {}
+    for sid, cat in db.execute(
+        select(AsrJudgement.segment_id, AsrJudgement.created_at).where(
+            AsrJudgement.segment_id.in_(rejected_ids)
+        )
+    ).all():
+        dt = ensure_utc(cat)
+        if dt and (sid not in latest_work or dt > latest_work[sid]):
+            latest_work[sid] = dt
+    for sid, cat in db.execute(
+        select(Transcript.segment_id, Transcript.created_at).where(
+            Transcript.segment_id.in_(rejected_ids),
+            Transcript.source == "human",
+        )
+    ).all():
+        dt = ensure_utc(cat)
+        if dt and (sid not in latest_work or dt > latest_work[sid]):
+            latest_work[sid] = dt
+
+    needs: set[str] = set()
+    for sid in rejected_ids:
+        rev_dt = ensure_utc(latest_rev[sid].created_at)
+        work_dt = latest_work.get(sid)
+        if rev_dt is None or work_dt is None or work_dt <= rev_dt:
+            needs.add(sid)
+    return needs
+
+
 def classify_audio_segments_done(
     db: Session,
     audio_ids: list[str],
@@ -345,7 +411,10 @@ def classify_audio_segments_done(
     for seg in all_segs:
         segs_by_audio.setdefault(seg.audio_id, []).append(seg)
         seg_ids.append(seg.id)
-        if seg.status in {"accepted", "approved", "discarded"} or seg.last_editor_id is not None:
+        if (
+            seg.status in {"accepted", "approved", "discarded", "in_review"}
+            or seg.last_editor_id is not None
+        ):
             done_seg_ids.add(seg.id)
 
     if seg_ids:
@@ -368,6 +437,10 @@ def classify_audio_segments_done(
             .all()
         )
         done_seg_ids.update(human_edited)
+
+    # Rejected segments awaiting rework are NEVER considered done
+    needs_rework_ids = compute_needs_rework_ids(db, list(all_segs))
+    done_seg_ids.difference_update(needs_rework_ids)
 
     return segs_by_audio, done_seg_ids
 
@@ -468,11 +541,15 @@ class IngestService:
         ]
         segs_by_audio, done_seg_ids = classify_audio_segments_done(self.db, [audio.id])
         audio_segs = segs_by_audio.get(audio.id, [])
+        needs_rework_ids = compute_needs_rework_ids(self.db, audio_segs)
         seg_count = len(audio_segs)
         all_seg_ids = [s.id for s in audio_segs]
         seg_index_by_id = {s.id: idx + 1 for idx, s in enumerate(audio_segs)}
         done_file_count = sum(1 for sid in all_seg_ids if sid in done_seg_ids)
         remaining_file_count = max(0, seg_count - done_file_count)
+        in_review_file_count = sum(1 for s in audio_segs if s.status == "in_review")
+        approved_file_count = sum(1 for s in audio_segs if s.status == "approved")
+        rejected_file_count = len(needs_rework_ids)
 
         task_rows = (
             self.db.execute(
@@ -572,6 +649,7 @@ class IngestService:
                     seg_index_by_id[sid] for sid in my_seg_ids if sid in seg_index_by_id
                 )
                 assigned_seg_ranges = _format_segment_ranges(my_indices)
+                rejected_file_count = sum(1 for sid in my_seg_ids if sid in needs_rework_ids)
 
         return AudioFileDetailResponse(
             id=audio.id,
@@ -597,6 +675,9 @@ class IngestService:
             done_segment_count=done_file_count,
             remaining_segment_count=remaining_file_count,
             unassigned_segment_count=unassigned_file_count,
+            rejected_segment_count=rejected_file_count,
+            in_review_segment_count=in_review_file_count,
+            approved_segment_count=approved_file_count,
             assignments=assignments,
             created_at=audio.created_at,
             segment_count=seg_count,
@@ -622,6 +703,7 @@ class IngestService:
         }
         segs_by_audio, done_seg_ids = classify_audio_segments_done(self.db, [audio_id])
         all_segs = segs_by_audio.get(audio_id, [])
+        needs_rework_ids = compute_needs_rework_ids(self.db, all_segs)
         seg_index_by_id = {s.id: idx + 1 for idx, s in enumerate(all_segs)}
 
         task_rows = (
@@ -663,6 +745,7 @@ class IngestService:
 
         seg_ids = [s.id for s in segs]
         latest_judgement: dict[str, AsrJudgement] = {}
+        latest_review: dict[str, Review] = {}
         if seg_ids:
             judgements = (
                 self.db.execute(
@@ -675,6 +758,23 @@ class IngestService:
             )
             for j in judgements:
                 latest_judgement.setdefault(j.segment_id, j)
+            rev_rows = (
+                self.db.execute(
+                    select(Review)
+                    .where(Review.segment_id.in_(seg_ids))
+                    .order_by(Review.created_at.desc(), Review.id.desc())
+                )
+                .scalars()
+                .all()
+            )
+            for rv in rev_rows:
+                latest_review.setdefault(rv.segment_id, rv)
+            rev_user_ids = {rv.reviewer_id for rv in latest_review.values()} - set(user_map.keys())
+            if rev_user_ids:
+                for ru in (
+                    self.db.execute(select(User).where(User.id.in_(rev_user_ids))).scalars().all()
+                ):
+                    user_map[ru.id] = ru
 
         results: list[SegmentDetailResponse] = []
         for seg in segs:
@@ -692,6 +792,8 @@ class IngestService:
             cur_tr = next((t for t in trs if t.id == seg.current_transcript_id), None) or asr_tr
             sp = speakers.get(seg.file_speaker_id) if seg.file_speaker_id else None
             judgement = latest_judgement.get(seg.id)
+            lr = latest_review.get(seg.id)
+            lr_user = user_map.get(lr.reviewer_id) if lr else None
             owner_id = owner_of_seg.get(seg.id)
             owner = user_map.get(owner_id) if owner_id else None
             results.append(
@@ -724,6 +826,13 @@ class IngestService:
                     assignee_id=owner_id,
                     assignee_name=(owner.full_name or owner.email) if owner else None,
                     assignee_email=owner.email if owner else None,
+                    latest_review_decision=lr.decision if lr else None,
+                    latest_review_reason=lr.reason if lr else None,
+                    latest_reviewer_name=(lr_user.full_name or lr_user.email)
+                    if lr_user
+                    else (lr.reviewer_id if lr else None),
+                    latest_reviewed_at=ensure_utc(lr.created_at) if lr else None,
+                    needs_rework=seg.id in needs_rework_ids,
                 )
             )
         return results

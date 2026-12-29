@@ -80,7 +80,14 @@ def _setup_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     testing_session = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
     with testing_session() as db:
-        db.add(Project(id="proj_01", name="Stats Test Project", purposes=["stt"]))
+        db.add(
+            Project(
+                id="proj_01",
+                name="Stats Test Project",
+                purposes=["stt"],
+                review_sampling={"red": 0, "yellow": 0, "green": 0, "reject_threshold": 20},
+            )
+        )
         db.add(
             User(
                 id="usr_sa",

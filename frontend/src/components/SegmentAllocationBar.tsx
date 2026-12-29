@@ -271,7 +271,7 @@ export function FileSegmentsExpandPanel({
               }}
             >
               <Button size="small" loading={assigning}>
-                Gỡ đoạn ({selectedIds.length})
+                Gỡ việc ({selectedIds.length})
               </Button>
             </Popconfirm>
           )}

@@ -694,7 +694,7 @@ export default function FilesAndAssignPage() {
         size="small"
         style={{ borderColor: "var(--color-border)" }}
         styles={{ body: { padding: ingestCollapsed ? "0 16px" : "8px 16px 12px" } }}
-        title="Nhập dữ liệu"
+        title="Thêm file"
         extra={
           <Space size={10}>
             <Space size={6}>
@@ -729,7 +729,7 @@ export default function FilesAndAssignPage() {
                   key: "upload",
                   label: (
                     <span>
-                      <InboxOutlined aria-hidden="true" /> Upload file lẻ
+                      <InboxOutlined aria-hidden="true" /> Tải file lên
                     </span>
                   ),
                   children: (
@@ -776,7 +776,7 @@ export default function FilesAndAssignPage() {
                   key: "dropzone",
                   label: (
                     <span>
-                      <FolderOpenOutlined aria-hidden="true" /> Drop-zone (Server)
+                      <FolderOpenOutlined aria-hidden="true" /> Thư mục Server
                     </span>
                   ),
                   children: (
@@ -806,7 +806,7 @@ export default function FilesAndAssignPage() {
                         loading={dropzoneMutation.isPending}
                         onClick={() => dropzoneMutation.mutate(false)}
                       >
-                        Quét &amp; Xử lý
+                        Quét thư mục
                       </Button>
                     </Space>
                   ),
@@ -815,7 +815,7 @@ export default function FilesAndAssignPage() {
                   key: "minio",
                   label: (
                     <span>
-                      <CloudServerOutlined aria-hidden="true" /> MinIO (incoming/)
+                      <CloudServerOutlined aria-hidden="true" /> MinIO Bucket
                     </span>
                   ),
                   children: (
@@ -854,7 +854,7 @@ export default function FilesAndAssignPage() {
                         loading={minioMutation.isPending}
                         onClick={() => minioMutation.mutate(false)}
                       >
-                        Sync MinIO
+                        Đồng bộ MinIO
                       </Button>
                     </Space>
                   ),
@@ -951,7 +951,7 @@ export default function FilesAndAssignPage() {
                 <Space size={6} wrap>
                   <TeamOutlined aria-hidden="true" style={{ color: "var(--color-primary)" }} />
                   <Typography.Text strong style={{ fontSize: 13 }}>
-                    Phân đoạn cho Annotator:
+                    Giao cho Annotator:
                   </Typography.Text>
                   {activeMembers.length > 0 && (
                     <>
@@ -985,8 +985,8 @@ export default function FilesAndAssignPage() {
                       value={assignMode}
                       onChange={(v) => setAssignMode(v as "rebalance" | "replace")}
                       options={[
-                        { label: "San đều chưa làm", value: "rebalance" },
-                        { label: "Thay thế", value: "replace" },
+                        { label: "San đều phần còn lại", value: "rebalance" },
+                        { label: "Gán lại mới", value: "replace" },
                       ]}
                     />
                   )}
@@ -1019,7 +1019,7 @@ export default function FilesAndAssignPage() {
                             ? `Chia đều ${selectedRemainingSegments} đoạn (${effectiveParticipantIds.length} người)`
                             : selectedAssigneeSummary && selectedRemainingSegments > 0
                               ? `Giao ${selectedRemainingSegments} đoạn → ${selectedAssigneeSummary}`
-                              : "Giao đoạn"}
+                              : "Giao việc"}
                       </Button>
                       {selectedHasAssignments && (
                         <Popconfirm
@@ -1034,7 +1034,7 @@ export default function FilesAndAssignPage() {
                           }
                         >
                           <Button loading={assignSplitMutation.isPending}>
-                            Hủy phân đoạn
+                            Gỡ giao việc
                           </Button>
                         </Popconfirm>
                       )}
@@ -1071,7 +1071,7 @@ export default function FilesAndAssignPage() {
                           }
                         >
                           <Button loading={assignSegmentsMutation.isPending}>
-                            Gỡ đoạn ({selectedPoolIds.length})
+                            Gỡ việc ({selectedPoolIds.length})
                           </Button>
                         </Popconfirm>
                       )}
@@ -1201,7 +1201,7 @@ export default function FilesAndAssignPage() {
             items={[
               {
                 key: "by-file",
-                label: `Theo File & Phân bổ đoạn (${allFiles.length} file · ${fileKpis.totalSegments}đ)`,
+                label: `Theo file (${allFiles.length} file · ${fileKpis.totalSegments}đ)`,
                 children: (
                   <Space direction="vertical" size={12} style={{ width: "100%" }}>
                     <div
@@ -1220,8 +1220,8 @@ export default function FilesAndAssignPage() {
                           options={[
                             { label: `Tất cả (${allFiles.length})`, value: "all" },
                             { label: `Đang chạy (${fileKpis.pendingFiles})`, value: "pending" },
-                            { label: `Còn đoạn chưa giao`, value: "unassigned" },
-                            { label: `Đã có phân đoạn (${fileKpis.assignedFiles})`, value: "assigned" },
+                            { label: `Chưa giao hết`, value: "unassigned" },
+                            { label: `Đã giao (${fileKpis.assignedFiles})`, value: "assigned" },
                             { label: `Lỗi (${fileKpis.failedFiles})`, value: "failed" },
                           ]}
                         />
@@ -1342,7 +1342,7 @@ export default function FilesAndAssignPage() {
                           ),
                         },
                         {
-                          title: "Phân bổ đoạn cắt (bấm để mở chi tiết)",
+                          title: "Phân công",
                           key: "allocation",
                           width: 295,
                           render: (_, row) => (
@@ -1381,7 +1381,7 @@ export default function FilesAndAssignPage() {
                                   style={{ paddingInline: 6 }}
                                   onClick={() => navigate(`/editor/${row.id}`)}
                                 >
-                                  Editor
+                                  Gán nhãn
                                 </Button>
                               )}
                               <Popconfirm
@@ -1413,7 +1413,7 @@ export default function FilesAndAssignPage() {
               },
               {
                 key: "pool",
-                label: `Danh sách đoạn (${poolQuery.data?.total ?? fileKpis.totalSegments})`,
+                label: `Tất cả đoạn (${poolQuery.data?.total ?? fileKpis.totalSegments})`,
                 children: (
                   <Space direction="vertical" size={12} style={{ width: "100%" }}>
                     <div
@@ -1684,7 +1684,7 @@ export default function FilesAndAssignPage() {
               },
               {
                 key: "sync-log",
-                label: `Lịch sử đợt quét (${syncLogs.length})`,
+                label: `Lịch sử nhập (${syncLogs.length})`,
                 children: (
                   <Table
                     size="small"

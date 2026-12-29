@@ -13,7 +13,6 @@ const ROUTE_IMPORTERS: Record<string, () => Promise<PageModule>> = {
   "/exports": () => import("../pages/ExportPage"),
   "/accounts": () => import("../pages/AccountsPage"),
   "/admin": () => import("../pages/AdminConsolePage"),
-  "/tts": () => import("../pages/TtsPlaceholderPage"),
   "/guide": () => import("../pages/GuidePage"),
 };
 
@@ -51,6 +50,5 @@ export const lazyPages = {
   ExportPage: makeLazy("/exports"),
   AccountsPage: makeLazy("/accounts"),
   AdminConsolePage: makeLazy("/admin"),
-  TtsPlaceholderPage: makeLazy("/tts"),
   GuidePage: makeLazy("/guide"),
 };

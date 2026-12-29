@@ -212,7 +212,7 @@ export default function ProjectsPage() {
           {project?.name ?? activeProjectId}
         </h1>
         <Button icon={<PlusOutlined />} onClick={() => setCreateProjOpen(true)}>
-          Tạo project
+          Tạo Project
         </Button>
       </div>
 
@@ -264,11 +264,11 @@ export default function ProjectsPage() {
                           addMemberMutation.mutate({ user_id: selectedUserId, role: selectedRole });
                         }}
                       >
-                        Thêm / Cập nhật
+                        Thêm thành viên
                       </Button>
                     </Space>
                     <Button icon={<TeamOutlined />} onClick={() => navigate("/accounts")}>
-                      Quản lý tài khoản &amp; phân đa project
+                      Quản lý tài khoản
                     </Button>
                   </div>
 
@@ -303,7 +303,7 @@ export default function ProjectsPage() {
                         ),
                       },
                       {
-                        title: "Đoạn còn / tổng",
+                        title: "Còn lại / Tổng",
                         key: "segments_load",
                         align: "right",
                         width: 140,
@@ -342,7 +342,7 @@ export default function ProjectsPage() {
             },
             {
               key: "settings",
-              label: "Cài đặt & Ngưỡng VAD",
+              label: "Cài đặt chung",
               children: (
                 <Space direction="vertical" size={14} style={{ width: "100%" }}>
                   <div style={{ display: "flex", justifyContent: "flex-end" }}>
