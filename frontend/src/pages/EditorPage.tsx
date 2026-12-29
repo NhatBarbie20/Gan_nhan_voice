@@ -35,6 +35,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { apiFetch } from "../api/client";
 import type { components } from "../api/schema";
+import { PageSkeleton } from "../components/PageSkeleton";
 import {
   ERROR_TYPE_OPTIONS,
   SEGMENT_TAG_OPTIONS,
@@ -729,9 +730,7 @@ export default function EditorPage() {
       </Card>
 
       {segmentsQuery.isLoading ? (
-        <Card size="small">
-          <Spin tip="Đang tải các đoạn VAD & ASR..." />
-        </Card>
+        <PageSkeleton variant="editor" compact trackSuspense={false} />
       ) : segments.length === 0 ? (
         <Card size="small" style={{ borderColor: "var(--color-border)" }}>
           <Empty

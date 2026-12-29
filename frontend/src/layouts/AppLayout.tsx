@@ -34,7 +34,9 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { apiFetch } from "../api/client";
 import { ContextualHelpDrawer } from "../components/ContextualHelpDrawer";
+import { RouteProgressBar } from "../components/RouteProgressBar";
 import { ROLE_LABELS, useAuth, type AppRole } from "../context/RolePreviewContext";
+import { prefetchRoute } from "../routes/routeLoaders";
 
 const { Header, Sider, Content } = Layout;
 
@@ -178,7 +180,15 @@ export function AppLayout({ children }: { children: ReactNode }) {
       children: filtered.map((item) => ({
         key: item.key,
         icon: item.icon,
-        label: item.label,
+        label: (
+          <span
+            onMouseEnter={() => prefetchRoute(item.key)}
+            onFocus={() => prefetchRoute(item.key)}
+            style={{ display: "block" }}
+          >
+            {item.label}
+          </span>
+        ),
       })),
     };
   }).filter(Boolean) as MenuProps["items"];
@@ -381,6 +391,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
               </Button>
             </Dropdown>
           </Space>
+          <RouteProgressBar />
         </Header>
 
         <Content

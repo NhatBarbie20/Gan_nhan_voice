@@ -1,27 +1,62 @@
-import { Button, Result, Spin } from "antd";
-import { lazy, Suspense, type ReactNode } from "react";
+import { Button, Result } from "antd";
+import { Suspense, type ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
+import { PageSkeleton } from "./components/PageSkeleton";
 import { RolePreviewProvider, useAuth, type AppRole } from "./context/RolePreviewContext";
 import { AppLayout } from "./layouts/AppLayout";
+import { lazyPages } from "./routes/routeLoaders";
 
-const LoginPage = lazy(() => import("./pages/LoginPage"));
-const DashboardPage = lazy(() => import("./pages/DashboardPage"));
-const EditorPage = lazy(() => import("./pages/EditorPage"));
-const ReviewPage = lazy(() => import("./pages/ReviewPage"));
-const ProjectsPage = lazy(() => import("./pages/ProjectsPage"));
-const FilesAndAssignPage = lazy(() => import("./pages/FilesAndAssignPage"));
-const QueuePage = lazy(() => import("./pages/QueuePage"));
-const ExportPage = lazy(() => import("./pages/ExportPage"));
-const AdminConsolePage = lazy(() => import("./pages/AdminConsolePage"));
-const AccountsPage = lazy(() => import("./pages/AccountsPage"));
-const TtsPlaceholderPage = lazy(() => import("./pages/TtsPlaceholderPage"));
-const GuidePage = lazy(() => import("./pages/GuidePage"));
+const {
+  LoginPage,
+  DashboardPage,
+  EditorPage,
+  ReviewPage,
+  ProjectsPage,
+  FilesAndAssignPage,
+  QueuePage,
+  ExportPage,
+  AccountsPage,
+  AdminConsolePage,
+  TtsPlaceholderPage,
+  GuidePage,
+} = lazyPages;
 
-function PageFallback() {
+function AuthSplash() {
   return (
-    <div style={{ display: "grid", placeItems: "center", minHeight: 240 }}>
-      <Spin tip="Đang tải màn hình..." />
+    <div className="auth-splash" role="status" aria-busy="true" aria-label="Đang xác thực phiên đăng nhập...">
+      <div className="auth-splash-card">
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <img
+            src="/thinklabel-logo-mark.png"
+            alt=""
+            width={28}
+            height={28}
+            style={{ display: "block", flexShrink: 0 }}
+          />
+          <span
+            style={{
+              fontFamily: "var(--font-heading)",
+              fontSize: 18,
+              fontWeight: 700,
+              color: "#273869",
+            }}
+          >
+            ThinkLabel Studio
+          </span>
+        </div>
+        <div className="auth-splash-bar" aria-hidden="true" />
+      </div>
+    </div>
+  );
+}
+
+function RouteTransitionShell({ children }: { children: ReactNode }) {
+  const { pathname } = useLocation();
+  const transitionKey = pathname.startsWith("/editor") ? "/editor" : pathname;
+  return (
+    <div key={transitionKey} className="page-transition">
+      <Suspense fallback={<PageSkeleton />}>{children}</Suspense>
     </div>
   );
 }
@@ -31,11 +66,7 @@ function RequireAuth({ children }: { children: ReactNode }) {
   const location = useLocation();
 
   if (loading) {
-    return (
-      <div style={{ display: "grid", placeItems: "center", minHeight: "100vh" }}>
-        <Spin size="large" tip="Đang xác thực phiên đăng nhập..." />
-      </div>
-    );
+    return <AuthSplash />;
   }
   if (!user) {
     return <Navigate to="/login" state={{ from: location }} replace />;
@@ -89,7 +120,7 @@ export function App() {
   return (
     <RolePreviewProvider>
       <BrowserRouter>
-        <Suspense fallback={<PageFallback />}>
+        <Suspense fallback={<AuthSplash />}>
           <Routes>
             <Route path="/login" element={<LoginPage />} />
             <Route
@@ -97,7 +128,7 @@ export function App() {
               element={
                 <RequireAuth>
                   <AppLayout>
-                    <Suspense fallback={<PageFallback />}>
+                    <RouteTransitionShell>
                       <Routes>
                         <Route path="/" element={<DashboardPage />} />
                         <Route path="/queue" element={<QueuePage />} />
@@ -162,7 +193,7 @@ export function App() {
                         <Route path="/guide" element={<GuidePage />} />
                         <Route path="*" element={<Navigate to="/" replace />} />
                       </Routes>
-                    </Suspense>
+                    </RouteTransitionShell>
                   </AppLayout>
                 </RequireAuth>
               }

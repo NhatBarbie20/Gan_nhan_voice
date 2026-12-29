@@ -278,21 +278,33 @@ export function FileSegmentsExpandPanel({
         </Space>
       </div>
 
-      <Table
-        size="small"
-        loading={segmentsQuery.isLoading}
-        rowKey="id"
-        dataSource={rows}
-        pagination={{ pageSize: 10, showSizeChanger: false }}
-        rowSelection={{
-          selectedRowKeys: selectedKeys,
-          onChange: setSelectedKeys,
-          getCheckboxProps: (record) => ({
-            disabled: Boolean(record.is_done),
-            title: record.is_done ? "Đoạn đã làm — được bảo vệ" : undefined,
-          }),
-        }}
-        columns={[
+      {segmentsQuery.isLoading && rows.length === 0 ? (
+        <div role="status" aria-busy="true" aria-label="Đang tải danh sách đoạn cắt...">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div key={i} className="sk-table-row">
+              <div className="sk-block" style={{ width: 42, height: 18 }} />
+              <div className="sk-block" style={{ width: 130, height: 18 }} />
+              <div className="sk-block" style={{ width: "42%", height: 18 }} />
+              <div className="sk-block" style={{ width: 88, height: 22, borderRadius: 999 }} />
+            </div>
+          ))}
+        </div>
+      ) : (
+        <Table
+          size="small"
+          loading={segmentsQuery.isFetching}
+          rowKey="id"
+          dataSource={rows}
+          pagination={{ pageSize: 10, showSizeChanger: false }}
+          rowSelection={{
+            selectedRowKeys: selectedKeys,
+            onChange: setSelectedKeys,
+            getCheckboxProps: (record) => ({
+              disabled: Boolean(record.is_done),
+              title: record.is_done ? "Đoạn đã làm — được bảo vệ" : undefined,
+            }),
+          }}
+          columns={[
           {
             title: "Đoạn",
             key: "seg_index",
@@ -412,7 +424,8 @@ export function FileSegmentsExpandPanel({
             ),
           },
         ]}
-      />
+        />
+      )}
     </div>
   );
 }
