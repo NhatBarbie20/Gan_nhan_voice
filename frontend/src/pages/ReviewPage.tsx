@@ -99,7 +99,7 @@ function formatClock(sec: number): string {
 }
 
 export default function ReviewPage() {
-  const { activeProjectId, role, notify } = useAuth();
+  const { activeProjectId, role, user, notify } = useAuth();
   const isAdmin = role === "super_admin" || role === "admin";
   const queryClient = useQueryClient();
 
@@ -274,16 +274,79 @@ export default function ReviewPage() {
     el.currentTime = Math.max(0, Math.min(el.duration || 99999, el.currentTime + deltaS));
   }, []);
 
+  // Preload next pending segment's media & peaks in the background for instant transitions
+  useEffect(() => {
+    const nextAid = nextItem?.audio_id;
+    if (!nextAid || nextAid === activeAudioId) return;
+    void (async () => {
+      try {
+        const media = await queryClient.fetchQuery<AudioMediaResponse>({
+          queryKey: ["audio-media", nextAid],
+          queryFn: () => apiFetch<AudioMediaResponse>(`/audio/${nextAid}/media`),
+          staleTime: 10 * 60 * 1000,
+        });
+        if (media?.peaks_url) {
+          void queryClient.prefetchQuery({
+            queryKey: ["audio-peaks", nextAid, media.peaks_url],
+            queryFn: async () => {
+              const res = await fetch(media.peaks_url);
+              if (!res.ok) return { peaks: [] };
+              return res.json();
+            },
+            staleTime: 10 * 60 * 1000,
+          });
+        }
+      } catch {
+        // Silent prefetch failure; active query will retry on navigation.
+      }
+    })();
+  }, [nextItem?.audio_id, activeAudioId, queryClient]);
+
   const invalidateReviewData = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["review-queue", activeProjectId] }),
       queryClient.invalidateQueries({ queryKey: ["review-overview", activeProjectId] }),
       queryClient.invalidateQueries({ queryKey: ["review-audio-segments", activeProjectId] }),
+      queryClient.invalidateQueries({ queryKey: ["project-audio-page", activeProjectId] }),
       queryClient.invalidateQueries({ queryKey: ["project-audio", activeProjectId] }),
       queryClient.invalidateQueries({ queryKey: ["audio-segments"] }),
       queryClient.invalidateQueries({ queryKey: ["my-queue"] }),
       queryClient.invalidateQueries({ queryKey: ["project-stats", activeProjectId] }),
     ]);
+  };
+
+  const invalidateAfterDecisionBackground = (escalated: boolean) => {
+    if (escalated) {
+      void queryClient.invalidateQueries({ queryKey: ["review-queue", activeProjectId] });
+    }
+    void queryClient.invalidateQueries({
+      queryKey: ["review-overview", activeProjectId],
+      refetchType: "active",
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ["review-audio-segments", activeProjectId],
+      refetchType: "none",
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ["project-audio-page", activeProjectId],
+      refetchType: "none",
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ["project-audio", activeProjectId],
+      refetchType: "none",
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ["audio-segments"],
+      refetchType: "none",
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ["my-queue"],
+      refetchType: "none",
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ["project-stats", activeProjectId],
+      refetchType: "none",
+    });
   };
 
   const dispatchMutation = useMutation({
@@ -330,16 +393,85 @@ export default function ReviewPage() {
         method: "POST",
         body: JSON.stringify(payload),
       }),
-    onSuccess: async (res) => {
+    onSuccess: (res, vars) => {
       const nextPending = visiblePending.find(
         (i) => i.segment_id !== res.segment_id,
       );
-      await invalidateReviewData();
-      if (nextPending) {
-        setSelectedSegId(nextPending.segment_id);
-      } else {
-        setSelectedSegId(res.segment_id);
-      }
+
+      // Instantly patch review-queue cache so the UI moves to the next segment with zero wait.
+      queryClient.setQueryData<ReviewQueueResponse>(
+        ["review-queue", activeProjectId],
+        (prev) => {
+          if (!prev) return prev;
+          const decidedItem = prev.items.find((i) => i.segment_id === res.segment_id);
+          if (!decidedItem) return prev;
+
+          const remainingItems = prev.items
+            .filter((i) => i.segment_id !== res.segment_id)
+            .map((it) =>
+              it.audio_id === decidedItem.audio_id && it.editor_id === decidedItem.editor_id
+                ? { ...it, batch_stats: res.batch_stats }
+                : it,
+            );
+
+          const updatedReviewed: ReviewQueueItem = {
+            ...decidedItem,
+            status: res.segment_status,
+            version: res.version,
+            current_text: vars.edited_text ?? decidedItem.current_text,
+            reviewer_id: user?.id ?? decidedItem.reviewer_id,
+            reviewer_name: user?.full_name || user?.email || decidedItem.reviewer_name,
+            latest_review: {
+              id: res.review_id,
+              decision: res.decision,
+              reason: vars.reason ?? null,
+              reviewer_id: user?.id ?? decidedItem.reviewer_id ?? "",
+              reviewer_name: user?.full_name || user?.email || "Reviewer",
+              created_at: new Date().toISOString(),
+            },
+            batch_stats: res.batch_stats,
+          };
+
+          const nextFiles = prev.files.map((f) => {
+            if (f.audio_id !== decidedItem.audio_id) return f;
+            const pendingCount = Math.max(0, f.pending_count - 1);
+            const approvedCount = f.approved_count + (res.decision === "approve" ? 1 : 0);
+            const rejectedCount = f.rejected_count + (res.decision === "reject" ? 1 : 0);
+            return {
+              ...f,
+              pending_count: pendingCount,
+              approved_count: approvedCount,
+              rejected_count: rejectedCount,
+            };
+          });
+
+          const nextReviewedItems = [
+            updatedReviewed,
+            ...(prev.reviewed_items ?? [])
+              .filter((r) => r.segment_id !== res.segment_id)
+              .map((it) =>
+                it.audio_id === decidedItem.audio_id && it.editor_id === decidedItem.editor_id
+                  ? { ...it, batch_stats: res.batch_stats }
+                  : it,
+              ),
+          ];
+
+          return {
+            ...prev,
+            total_pending: Math.max(0, prev.total_pending - 1),
+            total_completed: prev.total_completed + (res.decision === "approve" ? 1 : 0),
+            files: nextFiles,
+            items: remainingItems,
+            reviewed_items: nextReviewedItems,
+          };
+        },
+      );
+
+      setSelectedSegId(nextPending ? nextPending.segment_id : res.segment_id);
+      setRejectReason("");
+      setReasonError(null);
+      invalidateAfterDecisionBackground(res.escalated_to_100pct);
+
       if (res.decision === "approve") {
         notify(
           "success",
@@ -355,8 +487,6 @@ export default function ReviewPage() {
       } else {
         notify("info", "Đã Reject và trả đoạn về cho Annotator sửa lại.");
       }
-      setRejectReason("");
-      setReasonError(null);
     },
     onError: (err: Error) => notify("error", err.message),
   });

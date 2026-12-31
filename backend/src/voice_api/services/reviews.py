@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -27,9 +28,12 @@ from voice_api.db.models import (
 from voice_api.services.ingest import (
     AudioNotFoundError,
     ProjectNotFoundError,
+    _chunked,
     _format_segment_ranges,
     compute_needs_rework_ids,
 )
+
+_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=UTC)
 
 DEFAULT_SAMPLING = {
     "red": 100,
@@ -441,14 +445,16 @@ class ReviewService:
     def _load_latest_reviews_by_seg(self, seg_ids: list[str]) -> dict[str, Review]:
         if not seg_ids:
             return {}
-        rows = (
-            self.db.execute(
-                select(Review)
-                .where(Review.segment_id.in_(seg_ids))
-                .order_by(Review.created_at.desc(), Review.id.desc())
+        rows: list[Review] = []
+        for chunk in _chunked(seg_ids):
+            rows.extend(
+                self.db.execute(select(Review).where(Review.segment_id.in_(chunk)))
+                .scalars()
+                .all()
             )
-            .scalars()
-            .all()
+        rows.sort(
+            key=lambda r: (ensure_utc(r.created_at) or _EPOCH_UTC, r.id),
+            reverse=True,
         )
         latest: dict[str, Review] = {}
         for r in rows:
@@ -458,25 +464,30 @@ class ReviewService:
     def _load_rejected_seg_ids(self, seg_ids: list[str]) -> set[str]:
         if not seg_ids:
             return set()
-        rows = (
-            self.db.execute(
-                select(Review.segment_id)
-                .where(Review.segment_id.in_(seg_ids), Review.decision == "reject")
+        out: set[str] = set()
+        for chunk in _chunked(seg_ids):
+            out.update(
+                self.db.execute(
+                    select(Review.segment_id).where(
+                        Review.segment_id.in_(chunk), Review.decision == "reject"
+                    )
+                )
+                .scalars()
+                .all()
             )
-            .scalars()
-            .all()
-        )
-        return set(rows)
+        return out
 
     def _load_all_reviewed_seg_ids(self, seg_ids: list[str]) -> set[str]:
         if not seg_ids:
             return set()
-        rows = (
-            self.db.execute(select(Review.segment_id).where(Review.segment_id.in_(seg_ids)))
-            .scalars()
-            .all()
-        )
-        return set(rows)
+        out: set[str] = set()
+        for chunk in _chunked(seg_ids):
+            out.update(
+                self.db.execute(select(Review.segment_id).where(Review.segment_id.in_(chunk)))
+                .scalars()
+                .all()
+            )
+        return out
 
     def _get_eligible_reviewers(self, project_id: str, excluded_user_id: str | None) -> list[User]:
         """Tier 1: project reviewers != editor. Tier 2: project admins. Tier 3: super admins."""
@@ -664,8 +675,13 @@ class ReviewService:
             escalated_100pct=escalated,
         )
 
-    def _sync_review_tasks_and_audio_status(self, audio: AudioFile) -> None:
-        all_segs, _ = self._ordered_audio_segments(audio.id)
+    def _sync_review_tasks_and_audio_status(
+        self,
+        audio: AudioFile,
+        all_segs: list[Segment] | None = None,
+    ) -> None:
+        if all_segs is None:
+            all_segs, _ = self._ordered_audio_segments(audio.id)
         seg_status = {s.id: s.status for s in all_segs}
         review_tasks = (
             self.db.execute(
@@ -784,101 +800,226 @@ class ReviewService:
     ) -> ReviewQueueResponse:
         project = self._require_project(project_id)
         cfg = _get_sampling_config(project)
-        audios = (
-            self.db.execute(
-                select(AudioFile)
-                .where(AudioFile.project_id == project_id)
-                .order_by(AudioFile.created_at.desc(), AudioFile.id.asc())
-            )
-            .scalars()
-            .all()
+        is_admin = actor_role in {"super_admin", "admin"}
+
+        # 1. Discover ONLY audio files relevant to review (avoids scanning unrelated project files)
+        rt_stmt = select(Task).where(
+            Task.project_id == project_id,
+            Task.type == "review",
         )
         if audio_id:
-            audios = [a for a in audios if a.id == audio_id]
-        if not audios:
-            return ReviewQueueResponse(project_id=project_id)
+            rt_stmt = rt_stmt.where(Task.audio_id == audio_id)
+        review_tasks = self.db.execute(rt_stmt).scalars().all()
 
-        audio_ids = [a.id for a in audios]
-        audio_map = {a.id: a for a in audios}
-        review_tasks = (
-            self.db.execute(
-                select(Task).where(
-                    Task.project_id == project_id,
-                    Task.audio_id.in_(audio_ids),
-                    Task.type == "review",
-                )
-            )
-            .scalars()
-            .all()
-        )
         task_owner_by_seg: dict[str, str] = {}
         my_assigned_seg_ids: set[str] = set()
+        candidate_audio_ids: set[str] = set()
         for t in review_tasks:
+            if is_admin or t.assignee_id == actor.id:
+                candidate_audio_ids.add(t.audio_id)
             for sid in t.segment_ids or []:
                 task_owner_by_seg[sid] = t.assignee_id
                 if t.assignee_id == actor.id:
                     my_assigned_seg_ids.add(sid)
 
-        all_segs_by_audio: dict[str, list[Segment]] = {}
-        seg_index_by_audio: dict[str, dict[str, int]] = {}
-        submitter_by_audio: dict[str, dict[str, str]] = {}
+        if is_admin:
+            in_rev_stmt = (
+                select(Segment.audio_id)
+                .join(AudioFile, AudioFile.id == Segment.audio_id)
+                .where(
+                    AudioFile.project_id == project_id,
+                    Segment.superseded.is_(False),
+                    Segment.status == "in_review",
+                )
+                .distinct()
+            )
+            if audio_id:
+                in_rev_stmt = in_rev_stmt.where(Segment.audio_id == audio_id)
+            candidate_audio_ids.update(self.db.execute(in_rev_stmt).scalars().all())
+
+        rev_aid_stmt = (
+            select(Segment.audio_id)
+            .join(Review, Review.segment_id == Segment.id)
+            .join(AudioFile, AudioFile.id == Segment.audio_id)
+            .where(
+                AudioFile.project_id == project_id,
+                Segment.superseded.is_(False),
+            )
+            .distinct()
+        )
+        if not is_admin:
+            rev_aid_stmt = rev_aid_stmt.where(Review.reviewer_id == actor.id)
+        if audio_id:
+            rev_aid_stmt = rev_aid_stmt.where(Segment.audio_id == audio_id)
+        candidate_audio_ids.update(self.db.execute(rev_aid_stmt).scalars().all())
+
+        if not candidate_audio_ids:
+            return ReviewQueueResponse(project_id=project_id)
+
+        # 2. Bulk-load candidate audios, segments, and annotate tasks (zero per-audio N+1)
+        cand_list = list(candidate_audio_ids)
+        audios: list[AudioFile] = []
+        for chunk in _chunked(cand_list):
+            audios.extend(
+                self.db.execute(
+                    select(AudioFile).where(
+                        AudioFile.project_id == project_id,
+                        AudioFile.id.in_(chunk),
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        audios.sort(
+            key=lambda a: (ensure_utc(a.created_at) or _EPOCH_UTC, a.id),
+            reverse=True,
+        )
+        if not audios:
+            return ReviewQueueResponse(project_id=project_id)
+
+        audio_ids = [a.id for a in audios]
+        audio_map = {a.id: a for a in audios}
+
+        raw_segs: list[Segment] = []
+        for chunk in _chunked(audio_ids):
+            raw_segs.extend(
+                self.db.execute(
+                    select(Segment).where(
+                        Segment.audio_id.in_(chunk),
+                        Segment.superseded.is_(False),
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        raw_segs.sort(key=lambda s: (s.audio_id, s.start_ms, s.id))
+
+        all_segs_by_audio: dict[str, list[Segment]] = {aid: [] for aid in audio_ids}
         all_seg_ids: list[str] = []
-        for a in audios:
-            segs, idx_map = self._ordered_audio_segments(a.id)
-            all_segs_by_audio[a.id] = segs
-            seg_index_by_audio[a.id] = idx_map
-            submitter_by_audio[a.id] = self._segment_submitter_map(a.id, segs)
-            all_seg_ids.extend(s.id for s in segs)
+        for s in raw_segs:
+            all_segs_by_audio.setdefault(s.audio_id, []).append(s)
+            all_seg_ids.append(s.id)
 
         if not all_seg_ids:
             return ReviewQueueResponse(project_id=project_id)
 
-        latest_reviews = self._load_latest_reviews_by_seg(all_seg_ids)
-        reviewed_seg_ids = self._load_all_reviewed_seg_ids(all_seg_ids)
-        rejected_seg_ids = self._load_rejected_seg_ids(all_seg_ids)
+        seg_index_by_audio: dict[str, dict[str, int]] = {
+            aid: {s.id: idx for idx, s in enumerate(segs, start=1)}
+            for aid, segs in all_segs_by_audio.items()
+        }
 
-        # Load transcripts, judgements, speakers, users in batches
-        trs = (
-            self.db.execute(
-                select(Transcript)
-                .where(Transcript.segment_id.in_(all_seg_ids))
-                .order_by(Transcript.created_at.desc())
+        ann_tasks: list[Task] = []
+        for chunk in _chunked(audio_ids):
+            ann_tasks.extend(
+                self.db.execute(
+                    select(Task).where(
+                        Task.audio_id.in_(chunk),
+                        Task.type == "annotate",
+                    )
+                )
+                .scalars()
+                .all()
             )
-            .scalars()
-            .all()
+        ann_tasks.sort(key=lambda t: (ensure_utc(t.created_at) or _EPOCH_UTC, t.id))
+        ann_tasks_by_audio: dict[str, list[Task]] = {aid: [] for aid in audio_ids}
+        for t in ann_tasks:
+            ann_tasks_by_audio.setdefault(t.audio_id, []).append(t)
+
+        submitter_by_audio: dict[str, dict[str, str]] = {}
+        for a in audios:
+            segs = all_segs_by_audio[a.id]
+            tasks = ann_tasks_by_audio.get(a.id, [])
+            owner: dict[str, str] = {}
+            for t in tasks:
+                t_sids = list(t.segment_ids or [])
+                if t_sids:
+                    for sid in t_sids:
+                        owner[sid] = t.assignee_id
+                else:
+                    for s in segs:
+                        owner.setdefault(s.id, t.assignee_id)
+            if a.assignee_id and not tasks:
+                for s in segs:
+                    owner.setdefault(s.id, a.assignee_id)
+            for s in segs:
+                if s.id not in owner and s.last_editor_id:
+                    owner[s.id] = s.last_editor_id
+            submitter_by_audio[a.id] = owner
+
+        # 3. Single chunked pass over Review rows for latest/reviewed/rejected maps
+        rev_rows: list[Review] = []
+        for chunk in _chunked(all_seg_ids):
+            rev_rows.extend(
+                self.db.execute(select(Review).where(Review.segment_id.in_(chunk)))
+                .scalars()
+                .all()
+            )
+        rev_rows.sort(
+            key=lambda r: (ensure_utc(r.created_at) or _EPOCH_UTC, r.id),
+            reverse=True,
         )
+        latest_reviews: dict[str, Review] = {}
+        reviewed_seg_ids: set[str] = set()
+        rejected_seg_ids: set[str] = set()
+        for r in rev_rows:
+            latest_reviews.setdefault(r.segment_id, r)
+            reviewed_seg_ids.add(r.segment_id)
+            if r.decision == "reject":
+                rejected_seg_ids.add(r.segment_id)
+
+        # 4. Load Transcript / AsrJudgement ONLY for segments actually returned in queue
+        display_seg_ids = [
+            s.id for s in raw_segs if s.status == "in_review" or s.id in reviewed_seg_ids
+        ]
         asr_by_seg: dict[str, Transcript] = {}
         llm_by_seg: dict[str, Transcript] = {}
         human_by_seg_user: dict[tuple[str, str], Transcript] = {}
         tr_by_id: dict[str, Transcript] = {}
-        for tr in trs:
-            tr_by_id[tr.id] = tr
-            if tr.source == "asr" and tr.segment_id not in asr_by_seg:
-                asr_by_seg[tr.segment_id] = tr
-            if tr.source == "llm" and tr.segment_id not in llm_by_seg:
-                llm_by_seg[tr.segment_id] = tr
-            if tr.source == "human" and tr.created_by:
-                human_by_seg_user.setdefault((tr.segment_id, tr.created_by), tr)
-
-        judgements = (
-            self.db.execute(
-                select(AsrJudgement)
-                .where(AsrJudgement.segment_id.in_(all_seg_ids))
-                .order_by(AsrJudgement.created_at.desc())
-            )
-            .scalars()
-            .all()
-        )
         judgement_by_seg: dict[str, AsrJudgement] = {}
-        for j in judgements:
-            judgement_by_seg.setdefault(j.segment_id, j)
 
-        speakers = (
-            self.db.execute(select(FileSpeaker).where(FileSpeaker.audio_id.in_(audio_ids)))
-            .scalars()
-            .all()
-        )
-        speaker_by_id = {sp.id: sp for sp in speakers}
+        if display_seg_ids:
+            trs: list[Transcript] = []
+            for chunk in _chunked(display_seg_ids):
+                trs.extend(
+                    self.db.execute(select(Transcript).where(Transcript.segment_id.in_(chunk)))
+                    .scalars()
+                    .all()
+                )
+            trs.sort(
+                key=lambda tr: ensure_utc(tr.created_at) or _EPOCH_UTC,
+                reverse=True,
+            )
+            for tr in trs:
+                tr_by_id[tr.id] = tr
+                if tr.source == "asr" and tr.segment_id not in asr_by_seg:
+                    asr_by_seg[tr.segment_id] = tr
+                if tr.source == "llm" and tr.segment_id not in llm_by_seg:
+                    llm_by_seg[tr.segment_id] = tr
+                if tr.source == "human" and tr.created_by:
+                    human_by_seg_user.setdefault((tr.segment_id, tr.created_by), tr)
+
+            judgements: list[AsrJudgement] = []
+            for chunk in _chunked(display_seg_ids):
+                judgements.extend(
+                    self.db.execute(select(AsrJudgement).where(AsrJudgement.segment_id.in_(chunk)))
+                    .scalars()
+                    .all()
+                )
+            judgements.sort(
+                key=lambda j: ensure_utc(j.created_at) or _EPOCH_UTC,
+                reverse=True,
+            )
+            for j in judgements:
+                judgement_by_seg.setdefault(j.segment_id, j)
+
+        speaker_by_id: dict[str, FileSpeaker] = {}
+        for chunk in _chunked(audio_ids):
+            for sp in (
+                self.db.execute(select(FileSpeaker).where(FileSpeaker.audio_id.in_(chunk)))
+                .scalars()
+                .all()
+            ):
+                speaker_by_id[sp.id] = sp
 
         user_ids: set[str] = set()
         for aid in audio_ids:
@@ -887,12 +1028,12 @@ class ReviewService:
         user_ids.update(r.reviewer_id for r in latest_reviews.values())
         user_map: dict[str, User] = {}
         if user_ids:
-            user_map = {
-                u.id: u
-                for u in self.db.execute(select(User).where(User.id.in_(user_ids))).scalars().all()
-            }
+            for chunk in _chunked(list(user_ids)):
+                for u in (
+                    self.db.execute(select(User).where(User.id.in_(chunk))).scalars().all()
+                ):
+                    user_map[u.id] = u
 
-        is_admin = actor_role in {"super_admin", "admin"}
         items: list[ReviewQueueItem] = []
         reviewed_items: list[ReviewQueueItem] = []
         file_counts: dict[str, ReviewFileSummary] = {}
@@ -1293,20 +1434,30 @@ class ReviewService:
                         )
                     )
 
-        self._sync_review_tasks_and_audio_status(audio)
+        self._sync_review_tasks_and_audio_status(audio, all_segs=all_segs)
         self.db.commit()
 
         cluster_segs = [s for s in all_segs if submitter_map.get(s.id) == original_editor_id]
         cluster_ids = [s.id for s in cluster_segs]
         ed_user = self.db.get(User, original_editor_id) if original_editor_id else None
+        cluster_reviewed_ids: set[str] = set()
+        cluster_rejected_ids: set[str] = set()
+        if cluster_ids:
+            for chunk in _chunked(cluster_ids):
+                for sid, decision in self.db.execute(
+                    select(Review.segment_id, Review.decision).where(Review.segment_id.in_(chunk))
+                ).all():
+                    cluster_reviewed_ids.add(sid)
+                    if decision == "reject":
+                        cluster_rejected_ids.add(sid)
         stats = self._compute_batch_stats(
             audio_id=audio.id,
             editor_id=original_editor_id,
             editor_name=(ed_user.full_name or ed_user.email) if ed_user else original_editor_id,
             cluster_segs=cluster_segs,
             threshold_pct=cfg["reject_threshold"],
-            reviewed_seg_ids=self._load_all_reviewed_seg_ids(cluster_ids),
-            rejected_seg_ids=self._load_rejected_seg_ids(cluster_ids),
+            reviewed_seg_ids=cluster_reviewed_ids,
+            rejected_seg_ids=cluster_rejected_ids,
         )
         return ReviewDecisionResponse(
             review_id=rev.id,

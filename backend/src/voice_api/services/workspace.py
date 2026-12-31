@@ -712,7 +712,7 @@ class WorkspaceService:
                 if effective_ids and all(sid in submitted_ids for sid in effective_ids)
                 else "todo"
             )
-        ReviewService(self.db)._sync_review_tasks_and_audio_status(audio)
+        ReviewService(self.db)._sync_review_tasks_and_audio_status(audio, all_segs=list(all_segs))
         if audio.status == "done" and audio.submitted_at is None:
             audio.submitted_at = utc_now()
 

@@ -902,10 +902,11 @@ class IngestService:
                     owner_of_seg.setdefault(s.id, audio.assignee_id)
         user_map: dict[str, User] = {}
         if user_ids:
-            user_map = {
-                u.id: u
-                for u in self.db.execute(select(User).where(User.id.in_(user_ids))).scalars().all()
-            }
+            for chunk in _chunked(list(user_ids)):
+                for u in (
+                    self.db.execute(select(User).where(User.id.in_(chunk))).scalars().all()
+                ):
+                    user_map[u.id] = u
 
         if allowed_segment_ids is not None:
             segs = [s for s in all_segs if s.id in allowed_segment_ids]
@@ -915,47 +916,65 @@ class IngestService:
         seg_ids = [s.id for s in segs]
         latest_judgement: dict[str, AsrJudgement] = {}
         latest_review: dict[str, Review] = {}
+        transcripts_by_seg: dict[str, list[Transcript]] = {}
         if seg_ids:
-            judgements = (
-                self.db.execute(
-                    select(AsrJudgement)
-                    .where(AsrJudgement.segment_id.in_(seg_ids))
-                    .order_by(AsrJudgement.created_at.desc())
+            judgements: list[AsrJudgement] = []
+            for chunk in _chunked(seg_ids):
+                judgements.extend(
+                    self.db.execute(
+                        select(AsrJudgement).where(AsrJudgement.segment_id.in_(chunk))
+                    )
+                    .scalars()
+                    .all()
                 )
-                .scalars()
-                .all()
+            judgements.sort(
+                key=lambda j: (ensure_utc(j.created_at) or _EPOCH_UTC, j.id),
+                reverse=True,
             )
             for j in judgements:
                 latest_judgement.setdefault(j.segment_id, j)
-            rev_rows = (
-                self.db.execute(
-                    select(Review)
-                    .where(Review.segment_id.in_(seg_ids))
-                    .order_by(Review.created_at.desc(), Review.id.desc())
+
+            rev_rows: list[Review] = []
+            for chunk in _chunked(seg_ids):
+                rev_rows.extend(
+                    self.db.execute(select(Review).where(Review.segment_id.in_(chunk)))
+                    .scalars()
+                    .all()
                 )
-                .scalars()
-                .all()
+            rev_rows.sort(
+                key=lambda rv: (ensure_utc(rv.created_at) or _EPOCH_UTC, rv.id),
+                reverse=True,
             )
             for rv in rev_rows:
                 latest_review.setdefault(rv.segment_id, rv)
+
             rev_user_ids = {rv.reviewer_id for rv in latest_review.values()} - set(user_map.keys())
             if rev_user_ids:
-                for ru in (
-                    self.db.execute(select(User).where(User.id.in_(rev_user_ids))).scalars().all()
-                ):
-                    user_map[ru.id] = ru
+                for chunk in _chunked(list(rev_user_ids)):
+                    for ru in (
+                        self.db.execute(select(User).where(User.id.in_(chunk))).scalars().all()
+                    ):
+                        user_map[ru.id] = ru
+
+            all_trs: list[Transcript] = []
+            for chunk in _chunked(seg_ids):
+                all_trs.extend(
+                    self.db.execute(
+                        select(Transcript).where(Transcript.segment_id.in_(chunk))
+                    )
+                    .scalars()
+                    .all()
+                )
+            all_trs.sort(
+                key=lambda t: (ensure_utc(t.created_at) or _EPOCH_UTC, t.id),
+                reverse=True,
+            )
+            for tr in all_trs:
+                transcripts_by_seg.setdefault(tr.segment_id, []).append(tr)
 
         results: list[SegmentDetailResponse] = []
         for seg in segs:
-            trs = (
-                self.db.execute(
-                    select(Transcript)
-                    .where(Transcript.segment_id == seg.id)
-                    .order_by(Transcript.created_at.desc())
-                )
-                .scalars()
-                .all()
-            )
+            trs = transcripts_by_seg.get(seg.id, [])
             asr_tr = next((t for t in trs if t.source == "asr"), None)
             llm_tr = next((t for t in trs if t.source == "llm"), None)
             cur_tr = next((t for t in trs if t.id == seg.current_transcript_id), None) or asr_tr

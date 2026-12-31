@@ -161,6 +161,7 @@ export default function EditorPage() {
   const audioListQuery = useQuery<AudioFileDetail[]>({
     queryKey: ["project-audio", PROJECT_ID],
     queryFn: () => apiFetch<AudioFileDetail[]>(`/projects/${PROJECT_ID}/audio`),
+    staleTime: 30_000,
     retry: 1,
   });
 
@@ -362,6 +363,70 @@ export default function EditorPage() {
     ]);
   }, [queryClient, activeAudioId, PROJECT_ID]);
 
+  const applySegmentUpdateToCache = useCallback(
+    (updated: SegmentItem): SegmentItem[] => {
+      let nextList: SegmentItem[] = [];
+      if (activeAudioId) {
+        queryClient.setQueryData<SegmentItem[]>(
+          ["audio-segments", activeAudioId],
+          (prev) => {
+            const base = prev ?? segments;
+            nextList = base.map((s) => (s.id === updated.id ? { ...s, ...updated } : s));
+            return nextList;
+          },
+        );
+        if (nextList.length > 0) {
+          const submittedCount = nextList.filter(isSegSubmitted).length;
+          const rejectedCount = nextList.filter((s) => Boolean(s.needs_rework)).length;
+          const remainingCount = Math.max(0, nextList.length - submittedCount);
+          queryClient.setQueryData<AudioFileDetail[]>(
+            ["project-audio", PROJECT_ID],
+            (prev) =>
+              prev
+                ? prev.map((f) =>
+                    f.id === activeAudioId
+                      ? {
+                          ...f,
+                          submitted_segment_count: submittedCount,
+                          done_segment_count: submittedCount,
+                          remaining_segment_count: remainingCount,
+                          rejected_segment_count: rejectedCount,
+                          status:
+                            remainingCount === 0 && rejectedCount === 0
+                              ? "done"
+                              : f.status === "done"
+                                ? "in_progress"
+                                : f.status,
+                        }
+                      : f,
+                  )
+                : prev,
+          );
+        }
+      }
+      // Non-blocking stale marks for inactive views — zero wait on current segment action
+      void queryClient.invalidateQueries({
+        queryKey: ["project-audio-page", PROJECT_ID],
+        refetchType: "none",
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["project-stats", PROJECT_ID],
+        refetchType: "none",
+      });
+      void queryClient.invalidateQueries({ queryKey: ["my-queue"], refetchType: "none" });
+      void queryClient.invalidateQueries({
+        queryKey: ["review-queue", PROJECT_ID],
+        refetchType: "none",
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["review-overview", PROJECT_ID],
+        refetchType: "none",
+      });
+      return nextList.length > 0 ? nextList : segments;
+    },
+    [activeAudioId, PROJECT_ID, queryClient, segments],
+  );
+
   const handleMutationError = useCallback(
     (err: Error, actionLabel: string) => {
       if (err.message.includes("Xung đột phiên bản") || err.message.includes("409")) {
@@ -504,7 +569,7 @@ export default function EditorPage() {
           auto_submit: true,
         }),
       }),
-    onSuccess: async (updated, vars) => {
+    onSuccess: (updated, vars) => {
       const stamp = formatTimeVN(new Date());
       setLastSaved(`Đã nộp ${stamp}`);
       const segNum = getSegNumber(vars.seg, currentIdx);
@@ -517,8 +582,8 @@ export default function EditorPage() {
             ? `Đoạn #${segNum}: đã chấm Đúng & nộp ngay.`
             : `Đoạn #${segNum}: đã lưu bản sửa & nộp ngay.`,
       );
-      await invalidateAll();
-      advanceNext(segments, vars.seg.id);
+      const nextList = applySegmentUpdateToCache(updated);
+      advanceNext(nextList, vars.seg.id);
     },
     onError: (err: Error) => handleMutationError(err, "Không thể chấm verdict"),
   });
@@ -532,11 +597,11 @@ export default function EditorPage() {
           version: vars.seg.version,
         }),
       }),
-    onSuccess: async () => {
+    onSuccess: (updated) => {
       const stamp = formatTimeVN(new Date());
       setLastSaved(`Đã lưu bản sửa ${stamp}`);
       notify("info", `Đã lưu transcript (${stamp})`);
-      await invalidateAll();
+      applySegmentUpdateToCache(updated);
     },
     onError: (err: Error) => handleMutationError(err, "Không thể lưu transcript"),
   });
@@ -557,12 +622,12 @@ export default function EditorPage() {
         method: "PATCH",
         body: JSON.stringify({ ...vars.patch, version: vars.seg.version }),
       }),
-    onSuccess: async (_updated, vars) => {
+    onSuccess: (updated, vars) => {
       const stamp = formatTimeVN(new Date());
       setLastSaved(`Đã cập nhật ${stamp}`);
       if (vars.successMsg) notify("info", vars.successMsg);
-      await invalidateAll();
-      if (vars.advance) advanceNext(segments, vars.seg.id);
+      const nextList = applySegmentUpdateToCache(updated);
+      if (vars.advance) advanceNext(nextList, vars.seg.id);
     },
     onError: (err: Error) => handleMutationError(err, "Không thể cập nhật đoạn"),
   });
