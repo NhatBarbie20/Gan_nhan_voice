@@ -1,15 +1,16 @@
 import {
+  CheckCircleOutlined,
   CheckOutlined,
   CloseOutlined,
   DeleteOutlined,
   FolderOpenOutlined,
   LeftOutlined,
+  LockOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
   ReloadOutlined,
   RightOutlined,
   SaveOutlined,
-  SendOutlined,
   StepBackwardOutlined,
 } from "@ant-design/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -47,7 +48,6 @@ import { diffTranscriptWords } from "../utils/wordDiff";
 
 type AudioFileDetail = components["schemas"]["AudioFileDetail"];
 type AudioMediaResponse = components["schemas"]["AudioMediaResponse"];
-type SubmitAudioResponse = components["schemas"]["SubmitAudioResponse"];
 
 interface SegmentItem {
   id: string;
@@ -106,21 +106,33 @@ function getSegBadge(seg: SegmentItem): { label: string; color: string } {
   if (seg.status === "discarded") return { label: "Loại bỏ", color: "error" };
   if (seg.status === "approved") return { label: "Đã duyệt", color: "success" };
   if (seg.status === "in_review") return { label: "Chờ duyệt", color: "processing" };
-  if (seg.status === "accepted") return { label: "Chấp nhận", color: "cyan" };
-  if (seg.verdict === "correct") return { label: "Đúng", color: "success" };
   if (seg.verdict === "incorrect") return { label: "Đã sửa", color: "warning" };
+  if (seg.verdict === "correct") return { label: "Đúng", color: "success" };
+  if (seg.status === "accepted") return { label: "Đã nộp", color: "cyan" };
   if (seg.status === "editing") return { label: "Đang sửa", color: "processing" };
   return { label: "Chưa làm", color: "default" };
 }
 
-function isSegDone(seg: SegmentItem): boolean {
+function isSegSubmitted(seg: SegmentItem): boolean {
   if (seg.needs_rework) return false;
   return (
     seg.status === "discarded" ||
     seg.status === "accepted" ||
     seg.status === "approved" ||
-    seg.status === "in_review" ||
-    Boolean(seg.verdict)
+    seg.status === "in_review"
+  );
+}
+
+function getFileTargetCount(f: AudioFileDetail): number {
+  return f.assigned_segment_count ?? f.segment_count ?? 0;
+}
+
+function isFileSubmittedComplete(f: AudioFileDetail): boolean {
+  const target = getFileTargetCount(f);
+  return (
+    target > 0 &&
+    (f.submitted_segment_count ?? 0) >= target &&
+    (f.rejected_segment_count ?? 0) === 0
   );
 }
 
@@ -132,6 +144,7 @@ export default function EditorPage() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const [filter, setFilter] = useState<SegmentFilter>("all");
+  const [folderFilter, setFolderFilter] = useState<string>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draftText, setDraftText] = useState("");
   const [draftNote, setDraftNote] = useState("");
@@ -140,6 +153,7 @@ export default function EditorPage() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
   const [lastSaved, setLastSaved] = useState("Chưa thay đổi");
+  const navigatingRef = useRef(false);
 
   const audioListQuery = useQuery<AudioFileDetail[]>({
     queryKey: ["project-audio", PROJECT_ID],
@@ -147,15 +161,75 @@ export default function EditorPage() {
     retry: 1,
   });
 
-  const allFiles = audioListQuery.data ?? [];
+  const allFiles = useMemo(() => audioListQuery.data ?? [], [audioListQuery.data]);
+  const folderOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const f of allFiles) {
+      if (f.folder_name) set.add(f.folder_name);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, "vi"));
+  }, [allFiles]);
+
   const activeAudio = useMemo(() => {
     if (routeAudioId) {
       return allFiles.find((f) => f.id === routeAudioId) ?? null;
     }
-    return allFiles.find((f) => (f.segment_count ?? 0) > 0) ?? allFiles[0] ?? null;
+    return (
+      allFiles.find((f) => (f.rejected_segment_count ?? 0) > 0) ??
+      allFiles.find((f) => getFileTargetCount(f) > 0 && !isFileSubmittedComplete(f)) ??
+      allFiles.find((f) => (f.segment_count ?? 0) > 0) ??
+      allFiles[0] ??
+      null
+    );
   }, [allFiles, routeAudioId]);
 
   const activeAudioId = activeAudio?.id ?? null;
+
+  const scopedFiles = useMemo(() => {
+    const list =
+      folderFilter === "all"
+        ? allFiles
+        : folderFilter === "__ungrouped__"
+          ? allFiles.filter((f) => !f.folder_name)
+          : allFiles.filter((f) => f.folder_name === folderFilter);
+    if (activeAudio && !list.some((f) => f.id === activeAudio.id)) {
+      return [activeAudio, ...list];
+    }
+    return list;
+  }, [allFiles, folderFilter, activeAudio]);
+
+  const playableScopedFiles = useMemo(
+    () => scopedFiles.filter((f) => getFileTargetCount(f) > 0),
+    [scopedFiles],
+  );
+  const submittedFilesCount = useMemo(
+    () => playableScopedFiles.filter(isFileSubmittedComplete).length,
+    [playableScopedFiles],
+  );
+
+  const activeFileIdx = useMemo(
+    () => (activeAudioId ? scopedFiles.findIndex((f) => f.id === activeAudioId) : -1),
+    [scopedFiles, activeAudioId],
+  );
+  const prevFile = activeFileIdx > 0 ? scopedFiles[activeFileIdx - 1] : null;
+  const nextFile =
+    activeFileIdx >= 0 && activeFileIdx < scopedFiles.length - 1
+      ? scopedFiles[activeFileIdx + 1]
+      : null;
+
+  const nextUnfinishedFile = useMemo(() => {
+    if (scopedFiles.length <= 1 || !activeAudioId) return null;
+    const startIdx = activeFileIdx >= 0 ? activeFileIdx : -1;
+    const ordered: AudioFileDetail[] = [];
+    for (let i = 1; i < scopedFiles.length; i += 1) {
+      ordered.push(scopedFiles[(startIdx + i) % scopedFiles.length]);
+    }
+    return (
+      ordered.find((f) => (f.rejected_segment_count ?? 0) > 0) ??
+      ordered.find((f) => getFileTargetCount(f) > 0 && !isFileSubmittedComplete(f)) ??
+      null
+    );
+  }, [scopedFiles, activeAudioId, activeFileIdx]);
 
   const segmentsQuery = useQuery<SegmentItem[]>({
     queryKey: ["audio-segments", activeAudioId],
@@ -182,6 +256,7 @@ export default function EditorPage() {
 
   // Reset playback and selection when switching files
   useEffect(() => {
+    navigatingRef.current = false;
     setSelectedId(null);
     setIsPlaying(false);
     setCurrentTimeSec(0);
@@ -190,14 +265,18 @@ export default function EditorPage() {
     }
   }, [activeAudioId]);
 
-  // Auto-select first segment once loaded
+  // Smart auto-select: rework first, then first unsubmitted segment, else segments[0]
   useEffect(() => {
     if (segments.length === 0) {
       setSelectedId(null);
       return;
     }
     if (!selectedId || !segments.some((s) => s.id === selectedId)) {
-      setSelectedId(segments[0].id);
+      const target =
+        segments.find((s) => Boolean(s.needs_rework)) ??
+        segments.find((s) => !isSegSubmitted(s)) ??
+        segments[0];
+      setSelectedId(target.id);
     }
   }, [segments, selectedId]);
 
@@ -228,32 +307,59 @@ export default function EditorPage() {
   }, [speed]);
 
   const counts = useMemo(() => {
-    const done = segments.filter(isSegDone).length;
+    const submitted = segments.filter(isSegSubmitted).length;
     const red = segments.filter((s) => s.priority === "red").length;
     const rejected = segments.filter((s) => Boolean(s.needs_rework)).length;
-    const pending = segments.length - done;
+    const pending = Math.max(0, segments.length - submitted);
     return {
       total: segments.length,
-      done,
+      submitted,
       red,
       rejected,
       pending,
-      pct: segments.length > 0 ? Math.round((done / segments.length) * 100) : 0,
+      pct: segments.length > 0 ? Math.round((submitted / segments.length) * 100) : 0,
     };
   }, [segments]);
 
+  // Preload next unfinished file when nearing end of current file
+  useEffect(() => {
+    if (!nextUnfinishedFile || counts.pending > 2) return;
+    const nid = nextUnfinishedFile.id;
+    void queryClient.prefetchQuery({
+      queryKey: ["audio-segments", nid],
+      queryFn: () => apiFetch<SegmentItem[]>(`/audio/${nid}/segments`),
+      staleTime: 30_000,
+    });
+    void queryClient.prefetchQuery({
+      queryKey: ["audio-media", nid],
+      queryFn: () => apiFetch<AudioMediaResponse>(`/audio/${nid}/media`),
+      staleTime: 60_000,
+    });
+    void queryClient.prefetchQuery({
+      queryKey: ["audio-peaks", nid],
+      queryFn: () => apiFetch<{ peaks: number[]; duration_s: number }>(`/audio/${nid}/peaks`),
+      staleTime: 60_000,
+    });
+  }, [counts.pending, nextUnfinishedFile, queryClient]);
+
+  const isCurrentLocked = current?.status === "approved";
+
   const visibleSegments = useMemo(() => {
     if (filter === "red") return segments.filter((s) => s.priority === "red");
-    if (filter === "pending") return segments.filter((s) => !isSegDone(s));
+    if (filter === "pending") return segments.filter((s) => !isSegSubmitted(s));
     if (filter === "rejected") return segments.filter((s) => Boolean(s.needs_rework));
     return segments;
   }, [segments, filter]);
 
   const invalidateAll = useCallback(async () => {
-    await queryClient.invalidateQueries({ queryKey: ["audio-segments", activeAudioId] });
-    await queryClient.invalidateQueries({ queryKey: ["project-audio", PROJECT_ID] });
-    await queryClient.invalidateQueries({ queryKey: ["project-stats", PROJECT_ID] });
-  }, [queryClient, activeAudioId]);
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["audio-segments", activeAudioId] }),
+      queryClient.invalidateQueries({ queryKey: ["project-audio", PROJECT_ID] }),
+      queryClient.invalidateQueries({ queryKey: ["project-stats", PROJECT_ID] }),
+      queryClient.invalidateQueries({ queryKey: ["my-queue"] }),
+      queryClient.invalidateQueries({ queryKey: ["review-queue", PROJECT_ID] }),
+    ]);
+  }, [queryClient, activeAudioId, PROJECT_ID]);
 
   const handleMutationError = useCallback(
     (err: Error, actionLabel: string) => {
@@ -279,14 +385,33 @@ export default function EditorPage() {
   const advanceNext = useCallback(
     (list: SegmentItem[], fromId: string) => {
       const idx = list.findIndex((s) => s.id === fromId);
-      const nextUnfinished = list.find((s, i) => i > idx && !isSegDone(s));
-      const fallback = list[idx + 1] ?? list[idx];
-      const target = nextUnfinished ?? fallback;
-      if (target && target.id !== fromId) {
-        selectSegment(target);
+      const remaining = list.filter((s) => s.id !== fromId && !isSegSubmitted(s));
+      if (remaining.length > 0) {
+        const afterCurrent = list.find(
+          (s, i) => i > idx && s.id !== fromId && !isSegSubmitted(s),
+        );
+        selectSegment(afterCurrent ?? remaining[0]);
+        return;
+      }
+
+      if (navigatingRef.current) return;
+      if (nextUnfinishedFile && activeAudio) {
+        navigatingRef.current = true;
+        notify(
+          "success",
+          `Đã nộp đủ "${activeAudio.name}" (${list.length}/${list.length}đ) → chuyển sang "${nextUnfinishedFile.name}".`,
+        );
+        navigate(`/editor/${nextUnfinishedFile.id}`);
+        return;
+      }
+      if (activeAudio) {
+        notify(
+          "success",
+          `Đã nộp đủ "${activeAudio.name}" — bạn đã hoàn tất tất cả file được giao!`,
+        );
       }
     },
-    [selectSegment],
+    [selectSegment, nextUnfinishedFile, activeAudio, navigate, notify],
   );
 
   const togglePlay = useCallback(() => {
@@ -368,17 +493,21 @@ export default function EditorPage() {
           text: vars.text,
           error_types: vars.errorTypes,
           version: vars.seg.version,
+          auto_submit: true,
         }),
       }),
-    onSuccess: async (_updated, vars) => {
+    onSuccess: async (updated, vars) => {
       const stamp = formatTimeVN(new Date());
-      setLastSaved(`Đã lưu ${stamp}`);
+      setLastSaved(`Đã nộp ${stamp}`);
       const segNum = getSegNumber(vars.seg, currentIdx);
+      const returnedToReview = vars.seg.needs_rework && updated.status === "in_review";
       notify(
         vars.verdict === "correct" ? "success" : "warning",
-        vars.verdict === "correct"
-          ? `Đoạn #${segNum}: đã chấm Đúng (quy tắc v3).`
-          : `Đoạn #${segNum}: đã lưu bản sửa & chấm Sai ASR.`,
+        returnedToReview
+          ? `Đoạn #${segNum}: đã sửa & gửi lại Reviewer duyệt.`
+          : vars.verdict === "correct"
+            ? `Đoạn #${segNum}: đã chấm Đúng & nộp ngay.`
+            : `Đoạn #${segNum}: đã lưu bản sửa & nộp ngay.`,
       );
       await invalidateAll();
       advanceNext(segments, vars.seg.id);
@@ -407,7 +536,12 @@ export default function EditorPage() {
   const patchSegmentMutation = useMutation({
     mutationFn: (vars: {
       seg: SegmentItem;
-      patch: { tags?: string[]; note?: string; status?: "discarded" | "todo" | "editing" };
+      patch: {
+        tags?: string[];
+        note?: string;
+        status?: "discarded" | "todo" | "editing";
+        auto_submit?: boolean;
+      };
       advance?: boolean;
       successMsg?: string;
     }) =>
@@ -438,61 +572,40 @@ export default function EditorPage() {
     onError: (err: Error) => notify("error", `Lỗi gán role: ${err.message}`),
   });
 
-  const submitMutation = useMutation({
-    mutationFn: () =>
-      apiFetch<SubmitAudioResponse>(`/audio/${activeAudioId}:submit`, { method: "POST" }),
-    onSuccess: async (res) => {
-      const reviewerSummary = (res.assigned_reviewers ?? [])
-        .map((r) => `${r.reviewer_name} (${r.segment_count}đ)`)
-        .join(", ");
-      const msg =
-        res.in_review_segments > 0
-          ? `Đã nộp: ${res.accepted_segments} đoạn chấp nhận, ${res.in_review_segments} đoạn chuyển duyệt chéo${reviewerSummary ? ` → ${reviewerSummary}` : ""}.`
-          : `Đã nộp file "${activeAudio?.name}" (${res.accepted_segments} đoạn chấp nhận)!`;
-      notify("success", msg);
-      await Promise.all([
-        invalidateAll(),
-        queryClient.invalidateQueries({ queryKey: ["review-queue", PROJECT_ID] }),
-        queryClient.invalidateQueries({ queryKey: ["my-queue"] }),
-      ]);
-    },
-    onError: (err: Error) => notify("error", err.message),
-  });
-
   const handleCorrect = useCallback(() => {
-    if (!current || verdictMutation.isPending) return;
+    if (!current || isCurrentLocked || verdictMutation.isPending) return;
     verdictMutation.mutate({
       seg: current,
       verdict: "correct",
       text: draftText,
       errorTypes: [],
     });
-  }, [current, draftText, verdictMutation]);
+  }, [current, isCurrentLocked, draftText, verdictMutation]);
 
   const handleIncorrect = useCallback(() => {
-    if (!current || verdictMutation.isPending) return;
+    if (!current || isCurrentLocked || verdictMutation.isPending) return;
     verdictMutation.mutate({
       seg: current,
       verdict: "incorrect",
       text: draftText,
       errorTypes: draftErrorTypes,
     });
-  }, [current, draftText, draftErrorTypes, verdictMutation]);
+  }, [current, isCurrentLocked, draftText, draftErrorTypes, verdictMutation]);
 
   const handleDiscard = useCallback(() => {
-    if (!current || patchSegmentMutation.isPending) return;
+    if (!current || isCurrentLocked || patchSegmentMutation.isPending) return;
     patchSegmentMutation.mutate({
       seg: current,
-      patch: { status: "discarded" },
+      patch: { status: "discarded", auto_submit: true },
       advance: true,
-      successMsg: `Đã loại bỏ đoạn #${getSegNumber(current, currentIdx)}.`,
+      successMsg: `Đã loại bỏ & nộp đoạn #${getSegNumber(current, currentIdx)}.`,
     });
-  }, [current, currentIdx, patchSegmentMutation]);
+  }, [current, isCurrentLocked, currentIdx, patchSegmentMutation]);
 
   const handleSaveDraft = useCallback(() => {
-    if (!current || saveTranscriptMutation.isPending) return;
+    if (!current || isCurrentLocked || saveTranscriptMutation.isPending) return;
     saveTranscriptMutation.mutate({ seg: current, text: draftText });
-  }, [current, draftText, saveTranscriptMutation]);
+  }, [current, isCurrentLocked, draftText, saveTranscriptMutation]);
 
   const handleRoleChange = useCallback(
     (role: string) => {
@@ -604,29 +717,89 @@ export default function EditorPage() {
           gap: 12,
         }}
       >
-        <Space wrap size={10}>
+        <Space wrap size={8}>
+          {folderOptions.length > 0 && (
+            <Select
+              aria-label="Lọc theo thư mục"
+              value={folderFilter}
+              onChange={setFolderFilter}
+              style={{ minWidth: 150 }}
+              options={[
+                { value: "all", label: "Tất cả thư mục" },
+                ...folderOptions.map((name) => ({ value: name, label: name })),
+                { value: "__ungrouped__", label: "Chưa phân nhóm" },
+              ]}
+            />
+          )}
+          <Tooltip title={prevFile ? `File trước: ${prevFile.name}` : "Đang ở file đầu"}>
+            <Button
+              size="small"
+              icon={<LeftOutlined />}
+              disabled={!prevFile}
+              onClick={() => prevFile && navigate(`/editor/${prevFile.id}`)}
+              aria-label="File trước"
+            />
+          </Tooltip>
           <Select
+            showSearch
             aria-label="Chọn file audio"
             value={activeAudioId ?? undefined}
-            style={{ minWidth: 240 }}
+            style={{ minWidth: 260, maxWidth: 360 }}
+            optionFilterProp="searchLabel"
             onChange={(id) => navigate(`/editor/${id}`)}
-            options={allFiles.map((f) => ({
-              value: f.id,
-              label: `${f.name} (${f.segment_count ?? 0} đoạn)`,
-            }))}
+            options={scopedFiles.map((f) => {
+              const target = getFileTargetCount(f);
+              const sub = f.submitted_segment_count ?? 0;
+              const rej = f.rejected_segment_count ?? 0;
+              const doneFile = isFileSubmittedComplete(f);
+              const statusSuffix =
+                rej > 0
+                  ? ` · ⚠ ${rej} trả lại`
+                  : doneFile
+                    ? ` · ✓ ${sub}/${target}đ`
+                    : target > 0
+                      ? ` · ${sub}/${target}đ`
+                      : ` · ${f.segment_count ?? 0}đ`;
+              return {
+                value: f.id,
+                searchLabel: `${f.folder_name ?? ""} ${f.name}`,
+                label: `${f.folder_name ? `[${f.folder_name}] ` : ""}${f.name}${statusSuffix}`,
+              };
+            })}
           />
+          <Tooltip title={nextFile ? `File sau: ${nextFile.name}` : "Đang ở file cuối"}>
+            <Button
+              size="small"
+              icon={<RightOutlined />}
+              disabled={!nextFile}
+              onClick={() => nextFile && navigate(`/editor/${nextFile.id}`)}
+              aria-label="File sau"
+            />
+          </Tooltip>
           <Space size={8}>
             <Progress
               percent={counts.pct}
               size="small"
-              style={{ width: 100, margin: 0 }}
-              strokeColor="#0891B2"
+              style={{ width: 90, margin: 0 }}
+              strokeColor={counts.pending === 0 && counts.rejected === 0 ? "#16A34A" : "#0891B2"}
               showInfo={false}
             />
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              Xong {counts.done}/{counts.total}
-            </Typography.Text>
+            {counts.total > 0 && counts.submitted >= counts.total && counts.rejected === 0 ? (
+              <Tag color="success" icon={<CheckCircleOutlined />} style={{ marginInlineEnd: 0 }}>
+                Đã nộp đủ <span className="mono">{counts.submitted}/{counts.total}</span>đ
+              </Tag>
+            ) : (
+              <Tag color={counts.rejected > 0 ? "error" : "cyan"} style={{ marginInlineEnd: 0 }}>
+                Đã nộp <span className="mono">{counts.submitted}/{counts.total}</span>
+                {counts.pending > 0 ? ` · còn ${counts.pending}đ` : ""}
+              </Tag>
+            )}
           </Space>
+          {playableScopedFiles.length > 0 && (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              <span className="mono">{submittedFilesCount}/{playableScopedFiles.length}</span> file đủ
+            </Typography.Text>
+          )}
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             {lastSaved}
           </Typography.Text>
@@ -640,35 +813,32 @@ export default function EditorPage() {
           >
             Làm mới
           </Button>
-          <Button
-            icon={<LeftOutlined />}
-            disabled={!current || currentIdx === 0}
-            onClick={() => current && selectSegment(segments[currentIdx - 1])}
-            aria-label="Đoạn trước"
-          />
-          <Button
-            icon={<RightOutlined />}
-            disabled={!current || currentIdx >= segments.length - 1}
-            onClick={() => current && selectSegment(segments[currentIdx + 1])}
-            aria-label="Đoạn sau"
-          />
-          <Button
-            icon={<SaveOutlined />}
-            disabled={!current}
-            loading={saveTranscriptMutation.isPending}
-            onClick={handleSaveDraft}
-          >
-            Lưu
-          </Button>
-          <Button
-            type="primary"
-            icon={<SendOutlined />}
-            disabled={segments.length === 0}
-            loading={submitMutation.isPending}
-            onClick={() => submitMutation.mutate()}
-          >
-            Nộp file{counts.pending > 0 ? ` (${counts.pending})` : ""}
-          </Button>
+          <Tooltip title="Đoạn trước">
+            <Button
+              icon={<LeftOutlined />}
+              disabled={!current || currentIdx === 0}
+              onClick={() => current && selectSegment(segments[currentIdx - 1])}
+              aria-label="Đoạn trước"
+            />
+          </Tooltip>
+          <Tooltip title="Đoạn sau">
+            <Button
+              icon={<RightOutlined />}
+              disabled={!current || currentIdx >= segments.length - 1}
+              onClick={() => current && selectSegment(segments[currentIdx + 1])}
+              aria-label="Đoạn sau"
+            />
+          </Tooltip>
+          <Tooltip title="Lưu nháp (không nộp đoạn)">
+            <Button
+              icon={<SaveOutlined />}
+              disabled={!current || isCurrentLocked}
+              loading={saveTranscriptMutation.isPending}
+              onClick={handleSaveDraft}
+            >
+              Lưu nháp
+            </Button>
+          </Tooltip>
         </Space>
       </div>
 
@@ -840,6 +1010,15 @@ export default function EditorPage() {
             {current && (
               <Card size="small" style={{ borderColor: "var(--color-border)", height: "100%" }}>
                 <Space direction="vertical" size={14} style={{ width: "100%" }}>
+                  {isCurrentLocked && (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      icon={<LockOutlined />}
+                      message="Đoạn đã được Reviewer duyệt và khóa"
+                      description="Bạn chỉ có thể nghe và xem lại. Nếu cần sửa, hãy nhờ Admin mở khóa trong trang Duyệt chéo."
+                    />
+                  )}
                   {current.needs_rework && (
                     <Alert
                       type="error"
@@ -847,10 +1026,29 @@ export default function EditorPage() {
                       message={`Bị trả lại bởi ${current.latest_reviewer_name || "Reviewer"}${current.latest_reviewed_at ? ` (${formatDateTimeVN(current.latest_reviewed_at)})` : ""}`}
                       description={
                         current.latest_review_reason
-                          ? `Lý do: "${current.latest_review_reason}". Hãy sửa hoặc nghe kỹ lại rồi bấm Đúng / Sai – đã sửa trước khi nộp lại.`
-                          : "Hãy kiểm tra và chấm lại đoạn này trước khi nộp."
+                          ? `Lý do: "${current.latest_review_reason}". Hãy sửa hoặc nghe kỹ lại rồi bấm Đúng / Lưu sửa để gửi thẳng về Reviewer duyệt.`
+                          : "Hãy kiểm tra và chấm lại đoạn này để gửi thẳng về Reviewer duyệt."
                       }
                     />
+                  )}
+                  {!isCurrentLocked && !current.needs_rework && isSegSubmitted(current) && (
+                    <Tag
+                      color={
+                        current.verdict === "incorrect"
+                          ? "warning"
+                          : current.verdict === "correct"
+                            ? "success"
+                            : "default"
+                      }
+                      icon={<CheckCircleOutlined />}
+                      style={{ width: "fit-content", marginInlineEnd: 0 }}
+                    >
+                      {current.verdict === "incorrect"
+                        ? "Đã sửa · đã nộp (vẫn có thể sửa lại trước khi Reviewer duyệt)"
+                        : current.verdict === "correct"
+                          ? "Đúng · đã nộp (vẫn có thể sửa lại trước khi Reviewer duyệt)"
+                          : "Đã nộp · vẫn có thể sửa lại trước khi Reviewer duyệt"}
+                    </Tag>
                   )}
                   {/* Inline quick playback strip right inside the editing card */}
                   <div
@@ -912,6 +1110,7 @@ export default function EditorPage() {
                         danger
                         type="text"
                         icon={<DeleteOutlined />}
+                        disabled={isCurrentLocked}
                         onClick={handleDiscard}
                         aria-label="Loại bỏ đoạn"
                       >
@@ -1044,6 +1243,7 @@ export default function EditorPage() {
                     <Input.TextArea
                       id="final-transcript-input"
                       rows={3}
+                      disabled={isCurrentLocked}
                       value={draftText}
                       onChange={(e) => setDraftText(e.target.value)}
                       style={{ marginTop: 4, fontSize: 15 }}
@@ -1051,11 +1251,12 @@ export default function EditorPage() {
                   </div>
 
                   <Space wrap size={10}>
-                    <Tooltip title="Bản ASR không sai từ nào (Ctrl+Shift+Enter)">
+                    <Tooltip title="Bản ASR không sai từ nào — nộp ngay & tự chuyển đoạn/file tiếp (Ctrl+Shift+Enter)">
                       <Button
                         type="default"
                         className="editor-verdict-btn"
                         icon={<CheckOutlined />}
+                        disabled={isCurrentLocked}
                         loading={verdictMutation.isPending}
                         onClick={handleCorrect}
                         style={{ borderColor: "var(--priority-green)", color: "#15803D" }}
@@ -1064,12 +1265,13 @@ export default function EditorPage() {
                         <span className="kbd-hint">Ctrl+Shift+↵</span>
                       </Button>
                     </Tooltip>
-                    <Tooltip title="Lưu bản chỉnh sửa và chấm ASR sai (Ctrl+Enter)">
+                    <Tooltip title="Lưu bản chỉnh sửa & nộp ngay — tự chuyển đoạn/file tiếp (Ctrl+Enter)">
                       <Button
                         danger
                         type="primary"
                         className="editor-verdict-btn"
                         icon={<CloseOutlined />}
+                        disabled={isCurrentLocked}
                         loading={verdictMutation.isPending}
                         onClick={handleIncorrect}
                       >
@@ -1144,6 +1346,7 @@ export default function EditorPage() {
                             type="button"
                             className="chip-btn"
                             aria-pressed={active}
+                            disabled={isCurrentLocked}
                             onClick={() =>
                               patchSegmentMutation.mutate({
                                 seg: current,
@@ -1177,10 +1380,11 @@ export default function EditorPage() {
                     <Input.TextArea
                       id="seg-note-input"
                       rows={2}
+                      disabled={isCurrentLocked}
                       value={draftNote}
                       onChange={(e) => setDraftNote(e.target.value)}
                       onBlur={() => {
-                        if (draftNote !== (current.note ?? "")) {
+                        if (!isCurrentLocked && draftNote !== (current.note ?? "")) {
                           patchSegmentMutation.mutate({
                             seg: current,
                             patch: { note: draftNote },

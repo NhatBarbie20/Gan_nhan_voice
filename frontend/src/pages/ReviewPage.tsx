@@ -119,7 +119,7 @@ export default function ReviewPage() {
   const [selectedReviewerIds, setSelectedReviewerIds] = useState<string[]>([]);
   const [selectedDispatchAudioKeys, setSelectedDispatchAudioKeys] = useState<Key[]>([]);
   const [expandedDispatchAudioKeys, setExpandedDispatchAudioKeys] = useState<Key[]>([]);
-  const [dispatchScope, setDispatchScope] = useState<"in_review" | "all_labeled">("in_review");
+  const [dispatchScope, setDispatchScope] = useState<"in_review" | "all_labeled">("all_labeled");
   const [progressView, setProgressView] = useState<"reviewer" | "annotator">("reviewer");
 
   // Audio player state

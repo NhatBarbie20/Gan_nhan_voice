@@ -44,6 +44,7 @@ from voice_api.services.workspace import (
     ModelRuntimeStatus,
     ProjectStatsResponse,
     ProjectUpdateRequest,
+    SegmentLockedError,
     SegmentNotFoundError,
     SegmentPatchRequest,
     SpeakerNotFoundError,
@@ -283,7 +284,7 @@ def patch_segment(
         return service.update_segment(segment_id, body, actor_id=current_user.id)
     except SegmentNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except VersionConflictError as exc:
+    except (VersionConflictError, SegmentLockedError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
@@ -304,7 +305,7 @@ def save_transcript(
         return service.save_transcript(segment_id, body, actor_id=current_user.id)
     except SegmentNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except VersionConflictError as exc:
+    except (VersionConflictError, SegmentLockedError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
@@ -325,7 +326,7 @@ def record_verdict(
         return service.record_verdict(segment_id, body, actor_id=current_user.id)
     except SegmentNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except VersionConflictError as exc:
+    except (VersionConflictError, SegmentLockedError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 

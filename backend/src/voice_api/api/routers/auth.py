@@ -1638,15 +1638,22 @@ def my_queue(
     assigned_ids = get_user_assigned_audio_ids(db, current_user.id, project_id=project_id)
     if not assigned_ids:
         return []
-    stmt = select(AudioFile).where(
-        or_(AudioFile.assignee_id == current_user.id, AudioFile.id.in_(list(assigned_ids)))
-    )
+    assigned_list = list(assigned_ids)
+    stmt = select(AudioFile)
     if project_id:
         stmt = stmt.where(AudioFile.project_id == project_id)
+    if len(assigned_list) <= 400:
+        stmt = stmt.where(
+            or_(AudioFile.assignee_id == current_user.id, AudioFile.id.in_(assigned_list))
+        )
     stmt = stmt.order_by(AudioFile.due_at.asc().nulls_last(), AudioFile.created_at.desc())
-    rows = db.execute(stmt).scalars().all()
+    rows = list(db.execute(stmt).scalars().all())
+    if len(assigned_list) > 400:
+        rows = [
+            r for r in rows if r.assignee_id == current_user.id or r.id in assigned_ids
+        ]
     svc = IngestService(db=db, storage=storage, settings=settings)
-    return [svc._to_detail_response(r, for_user_id=current_user.id) for r in rows]
+    return svc._to_detail_responses(rows, for_user_id=current_user.id)
 
 
 @router.get(

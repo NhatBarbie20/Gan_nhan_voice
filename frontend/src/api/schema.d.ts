@@ -2683,6 +2683,8 @@ export interface components {
             /** @default 0 */
             done_segment_count: number;
             /** @default 0 */
+            submitted_segment_count: number;
+            /** @default 0 */
             remaining_segment_count: number;
             segment_indices?: number[];
             segment_ranges?: string[];
@@ -2708,6 +2710,8 @@ export interface components {
             segment_count: number;
             /** @default 0 */
             done_segment_count: number;
+            /** @default 0 */
+            submitted_segment_count: number;
             /** @default 0 */
             remaining_segment_count: number;
             file_count: number;
@@ -2846,6 +2850,8 @@ export interface components {
             version: number;
             /** @default 0 */
             work_ms: number;
+            /** @default false */
+            auto_submit: boolean;
         };
         TaskCreate: {
             project_id: string;
@@ -3245,6 +3251,8 @@ export interface components {
             assigned_segment_ranges?: string[];
             /** @default 0 */
             done_segment_count: number;
+            /** @default 0 */
+            submitted_segment_count: number;
             /** @default 0 */
             remaining_segment_count: number;
             /** @default 0 */

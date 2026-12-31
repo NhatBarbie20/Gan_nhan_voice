@@ -168,6 +168,7 @@ class AudioAssignmentSummary(BaseModel):
     assignee_email: str
     segment_count: int
     done_segment_count: int = 0
+    submitted_segment_count: int = 0
     remaining_segment_count: int = 0
     segment_indices: list[int] = Field(default_factory=list)
     segment_ranges: list[str] = Field(default_factory=list)
@@ -199,6 +200,7 @@ class AudioFileDetailResponse(BaseModel):
     assigned_segment_count: int | None = None
     assigned_segment_ranges: list[str] = Field(default_factory=list)
     done_segment_count: int = 0
+    submitted_segment_count: int = 0
     remaining_segment_count: int = 0
     unassigned_segment_count: int = 0
     rejected_segment_count: int = 0
@@ -664,6 +666,13 @@ class IngestService:
             all_seg_ids = [s.id for s in audio_segs]
             seg_index_by_id = {s.id: idx + 1 for idx, s in enumerate(audio_segs)}
             done_file_count = sum(1 for sid in all_seg_ids if sid in done_seg_ids)
+            submitted_seg_ids = {
+                s.id
+                for s in audio_segs
+                if s.status in {"accepted", "approved", "in_review", "discarded"}
+                and s.id not in needs_rework_ids
+            }
+            submitted_file_count = len(submitted_seg_ids)
             remaining_file_count = max(0, seg_count - done_file_count)
             in_review_file_count = sum(1 for s in audio_segs if s.status == "in_review")
             approved_file_count = sum(1 for s in audio_segs if s.status == "approved")
@@ -749,6 +758,17 @@ class IngestService:
                         seg_index_by_id[sid] for sid in my_seg_ids if sid in seg_index_by_id
                     )
                     assigned_seg_ranges = _format_segment_ranges(my_indices)
+                    done_file_count = sum(1 for sid in my_seg_ids if sid in done_seg_ids)
+                    submitted_file_count = sum(
+                        1 for sid in my_seg_ids if sid in submitted_seg_ids
+                    )
+                    remaining_file_count = max(0, len(my_seg_ids) - done_file_count)
+                    in_review_file_count = sum(
+                        1 for s in audio_segs if s.id in my_seg_ids and s.status == "in_review"
+                    )
+                    approved_file_count = sum(
+                        1 for s in audio_segs if s.id in my_seg_ids and s.status == "approved"
+                    )
                     rejected_file_count = sum(1 for sid in my_seg_ids if sid in needs_rework_ids)
 
             responses.append(
@@ -775,6 +795,7 @@ class IngestService:
                     assigned_segment_count=assigned_seg_count,
                     assigned_segment_ranges=assigned_seg_ranges,
                     done_segment_count=done_file_count,
+                    submitted_segment_count=submitted_file_count,
                     remaining_segment_count=remaining_file_count,
                     unassigned_segment_count=unassigned_file_count,
                     rejected_segment_count=rejected_file_count,

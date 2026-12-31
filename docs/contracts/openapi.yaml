@@ -1183,6 +1183,7 @@ components:
         assignee_email: { type: string }
         segment_count: { type: integer }
         done_segment_count: { type: integer, default: 0 }
+        submitted_segment_count: { type: integer, default: 0 }
         remaining_segment_count: { type: integer, default: 0 }
         segment_indices:
           type: array
@@ -1219,6 +1220,7 @@ components:
         assignee_name: { type: string }
         segment_count: { type: integer }
         done_segment_count: { type: integer, default: 0 }
+        submitted_segment_count: { type: integer, default: 0 }
         remaining_segment_count: { type: integer, default: 0 }
         file_count: { type: integer }
 
@@ -1366,6 +1368,7 @@ components:
         text_spoken: { type: string, nullable: true }
         version: { type: integer }
         work_ms: { type: integer, default: 0 }
+        auto_submit: { type: boolean, default: false }
 
     TaskCreate:
       type: object
@@ -1938,6 +1941,7 @@ components:
           type: array
           items: { type: string }
         done_segment_count: { type: integer, default: 0 }
+        submitted_segment_count: { type: integer, default: 0 }
         remaining_segment_count: { type: integer, default: 0 }
         unassigned_segment_count: { type: integer, default: 0 }
         rejected_segment_count: { type: integer, default: 0 }

@@ -69,6 +69,10 @@ class SubmitBlockedError(RuntimeError):
     """Raised when trying to submit an audio file with unjudged segments."""
 
 
+class SegmentLockedError(RuntimeError):
+    """Raised when attempting to edit a segment already approved and locked by a reviewer."""
+
+
 class FileStatsSummary(BaseModel):
     total: int = 0
     audio_count: int = 0
@@ -155,6 +159,7 @@ class SegmentPatchRequest(BaseModel):
     end_ms: int | None = Field(default=None, ge=0)
     work_ms: int = Field(default=0, ge=0)
     version: int | None = None
+    auto_submit: bool = False
 
 
 class TranscriptSaveRequest(BaseModel):
@@ -171,6 +176,7 @@ class VerdictRequest(BaseModel):
     text_spoken: str | None = None
     version: int
     work_ms: int = Field(default=0, ge=0)
+    auto_submit: bool = False
 
 
 class SpeakerRolePatchRequest(BaseModel):
@@ -669,6 +675,104 @@ class WorkspaceService:
             channels=audio.channels or 1,
         )
 
+    def _sync_after_segment_submit(self, audio: AudioFile) -> None:
+        """Synchronize annotate/review Task states and AudioFile status after segment submit."""
+        all_segs = (
+            self.db.execute(
+                select(Segment).where(
+                    Segment.audio_id == audio.id,
+                    Segment.superseded.is_(False),
+                )
+            )
+            .scalars()
+            .all()
+        )
+        needs_rework_ids = compute_needs_rework_ids(self.db, list(all_segs))
+        submitted_ids = {
+            s.id
+            for s in all_segs
+            if s.status in {"accepted", "approved", "in_review", "discarded"}
+            and s.id not in needs_rework_ids
+        }
+        all_seg_ids = [s.id for s in all_segs]
+        annotate_tasks = (
+            self.db.execute(
+                select(Task).where(
+                    Task.audio_id == audio.id,
+                    Task.type == "annotate",
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for task in annotate_tasks:
+            effective_ids = list(task.segment_ids or []) or all_seg_ids
+            task.state = (
+                "done"
+                if effective_ids and all(sid in submitted_ids for sid in effective_ids)
+                else "todo"
+            )
+        ReviewService(self.db)._sync_review_tasks_and_audio_status(audio)
+        if audio.status == "done" and audio.submitted_at is None:
+            audio.submitted_at = utc_now()
+
+    def _ensure_rework_review_task(
+        self,
+        audio: AudioFile,
+        seg: Segment,
+        actor_id: str | None,
+        fallback_reviewer_id: str | None,
+    ) -> None:
+        """Ensure a reworked segment returning to in_review is attached to a review task."""
+        review_tasks = (
+            self.db.execute(
+                select(Task).where(
+                    Task.audio_id == audio.id,
+                    Task.type == "review",
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if any(seg.id in (t.segment_ids or []) for t in review_tasks):
+            return
+
+        if fallback_reviewer_id and fallback_reviewer_id != actor_id:
+            existing = next(
+                (t for t in review_tasks if t.assignee_id == fallback_reviewer_id),
+                None,
+            )
+            if existing is not None:
+                ids = list(existing.segment_ids or [])
+                if seg.id not in ids:
+                    ids.append(seg.id)
+                    existing.segment_ids = ids
+                existing.state = "todo"
+            else:
+                self.db.add(
+                    Task(
+                        project_id=audio.project_id,
+                        audio_id=audio.id,
+                        type="review",
+                        assignee_id=fallback_reviewer_id,
+                        segment_ids=[seg.id],
+                        state="todo",
+                    )
+                )
+            return
+
+        rev_svc = ReviewService(self.db)
+        eligible = rev_svc._get_eligible_reviewers(audio.project_id, actor_id)
+        if eligible:
+            _, seg_index_map = rev_svc._ordered_audio_segments(audio.id)
+            rev_svc._assign_review_segments_fairly(
+                project_id=audio.project_id,
+                audio_id=audio.id,
+                segments=[seg],
+                candidates=eligible,
+                seg_index_map=seg_index_map,
+            )
+
     def update_segment(
         self,
         segment_id: str,
@@ -678,6 +782,10 @@ class WorkspaceService:
         seg = self.db.get(Segment, segment_id)
         if seg is None:
             raise SegmentNotFoundError(f"Segment not found: {segment_id}")
+        if seg.status == "approved":
+            raise SegmentLockedError(
+                "Đoạn này đã được Reviewer duyệt và khóa. Cần Admin mở khóa mới sửa được."
+            )
         if payload.version is not None and payload.version != seg.version:
             raise VersionConflictError(
                 f"Xung đột phiên bản đoạn {segment_id}: client v{payload.version} "
@@ -702,6 +810,9 @@ class WorkspaceService:
             seg.last_editor_id = actor_id
         seg.version = int(seg.version or 1) + 1
 
+        if payload.auto_submit and seg.status == "discarded" and audio is not None:
+            self._sync_after_segment_submit(audio)
+
         self.db.add(
             AuditLog(
                 user_id=actor_id,
@@ -725,6 +836,10 @@ class WorkspaceService:
         seg = self.db.get(Segment, segment_id)
         if seg is None:
             raise SegmentNotFoundError(f"Segment not found: {segment_id}")
+        if seg.status == "approved":
+            raise SegmentLockedError(
+                "Đoạn này đã được Reviewer duyệt và khóa. Cần Admin mở khóa mới sửa được."
+            )
         if payload.version != seg.version:
             raise VersionConflictError(
                 f"Xung đột phiên bản đoạn {segment_id}: client v{payload.version} "
@@ -744,7 +859,8 @@ class WorkspaceService:
         self.db.add(tr)
         self.db.flush()
         seg.current_transcript_id = tr.id
-        seg.status = "editing"
+        if seg.status not in {"accepted", "in_review"}:
+            seg.status = "editing"
         if actor_id:
             seg.last_editor_id = actor_id
         seg.work_ms = int(seg.work_ms or 0) + payload.work_ms
@@ -772,6 +888,10 @@ class WorkspaceService:
         seg = self.db.get(Segment, segment_id)
         if seg is None:
             raise SegmentNotFoundError(f"Segment not found: {segment_id}")
+        if seg.status == "approved":
+            raise SegmentLockedError(
+                "Đoạn này đã được Reviewer duyệt và khóa. Cần Admin mở khóa mới sửa được."
+            )
         if payload.version != seg.version:
             raise VersionConflictError(
                 f"Xung đột phiên bản đoạn {segment_id}: client v{payload.version} "
@@ -811,8 +931,13 @@ class WorkspaceService:
             ).scalar_one_or_none()
         )
         is_rework = seg.id in compute_needs_rework_ids(self.db, [seg])
+        needs_status_promotion = payload.auto_submit and seg.status not in {
+            "accepted",
+            "in_review",
+        }
         if (
             not is_rework
+            and not needs_status_promotion
             and latest_judgement is not None
             and latest_judgement.verdict == payload.verdict
             and list(latest_judgement.error_types or []) == error_types
@@ -822,6 +947,7 @@ class WorkspaceService:
             return self._segment_to_detail(seg)
 
         work_ts = utc_now()
+        latest_rev: Review | None = None
         if is_rework:
             latest_rev = (
                 self.db.execute(
@@ -859,13 +985,33 @@ class WorkspaceService:
             )
         )
         seg.current_transcript_id = tr.id
-        seg.status = "editing"
+        audio = self.db.get(AudioFile, seg.audio_id)
+
+        if payload.auto_submit:
+            if is_rework:
+                seg.status = "in_review"
+                if audio is not None:
+                    self._ensure_rework_review_task(
+                        audio=audio,
+                        seg=seg,
+                        actor_id=actor_id,
+                        fallback_reviewer_id=latest_rev.reviewer_id if latest_rev else None,
+                    )
+            elif seg.status == "in_review":
+                seg.status = "in_review"
+            else:
+                seg.status = "accepted"
+        else:
+            seg.status = "editing"
+
         if actor_id:
             seg.last_editor_id = actor_id
         seg.work_ms = int(seg.work_ms or 0) + payload.work_ms
         seg.version = int(seg.version or 1) + 1
 
-        audio = self.db.get(AudioFile, seg.audio_id)
+        if payload.auto_submit and audio is not None:
+            self._sync_after_segment_submit(audio)
+
         self.db.add(
             AuditLog(
                 user_id=actor_id,
@@ -873,7 +1019,12 @@ class WorkspaceService:
                 entity="segment",
                 entity_id=seg.id,
                 action=f"verdict:{payload.verdict}",
-                after={"error_types": error_types, "wer_vs_final": wer},
+                after={
+                    "error_types": error_types,
+                    "wer_vs_final": wer,
+                    "auto_submit": payload.auto_submit,
+                    "status": seg.status,
+                },
             )
         )
         self.db.commit()
