@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import wave
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,9 @@ from voice_pipeline.adapters.base import VadAdapter
 SAMPLE_RATE = 16000
 WINDOW_SAMPLES = 512  # 32 ms per frame at 16 kHz
 CONTEXT_SAMPLES = 64  # Required by Silero VAD v5 ONNX
+
+_SESSION_CACHE_LOCK = threading.Lock()
+_SESSION_CACHE: dict[str, tuple[Any, list[str], bool]] = {}
 
 
 def load_pcm16_mono_float32(wav_path: Path) -> tuple[np.ndarray, int]:
@@ -239,16 +243,23 @@ class SileroVadAdapter(VadAdapter):
                 f"Silero VAD ONNX model not found at {self.model_path}. "
                 "Run: uv run python pipeline/scripts/download_silero_vad.py"
             )
-        import onnxruntime as ort
+        cache_key = str(self.model_path.resolve())
+        with _SESSION_CACHE_LOCK:
+            cached = _SESSION_CACHE.get(cache_key)
+            if cached is None:
+                import onnxruntime as ort
 
-        opts = ort.SessionOptions()
-        opts.inter_op_num_threads = 1
-        opts.intra_op_num_threads = 1
-        self._session = ort.InferenceSession(
-            str(self.model_path), sess_options=opts, providers=["CPUExecutionProvider"]
-        )
-        self._input_names = [inp.name for inp in self._session.get_inputs()]
-        self._is_v5 = "state" in self._input_names
+                opts = ort.SessionOptions()
+                opts.inter_op_num_threads = 1
+                opts.intra_op_num_threads = 1
+                session = ort.InferenceSession(
+                    cache_key, sess_options=opts, providers=["CPUExecutionProvider"]
+                )
+                input_names = [inp.name for inp in session.get_inputs()]
+                is_v5 = "state" in input_names
+                cached = (session, input_names, is_v5)
+                _SESSION_CACHE[cache_key] = cached
+        self._session, self._input_names, self._is_v5 = cached
         return self._session
 
     def predict_frame_probs(self, audio: np.ndarray, sample_rate: int = SAMPLE_RATE) -> list[float]:

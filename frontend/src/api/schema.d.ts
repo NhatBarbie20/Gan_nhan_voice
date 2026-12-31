@@ -681,7 +681,7 @@ export interface paths {
             };
         };
         put?: never;
-        /** Upload audio/video (extract-only) và chạy pipeline 6 bước nền */
+        /** Upload file/thư mục (stream chunk 1 MiB, hỗ trợ video extract-only) và đẩy pipeline */
         post: {
             parameters: {
                 query?: never;
@@ -691,7 +691,17 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "multipart/form-data": {
+                        /** Format: binary */
+                        file: string;
+                        /** @default true */
+                        consent_ok?: boolean;
+                        folder_name?: string | null;
+                    };
+                };
+            };
             responses: {
                 /** @description Upload accepted, pipeline queued */
                 201: {
@@ -704,6 +714,156 @@ export interface paths {
                 };
                 403: components["responses"]["Forbidden"];
                 409: components["responses"]["Conflict"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/audio:set-folder": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Gộp nhiều file vào 1 thư mục hoặc gỡ khỏi thư mục (Admin) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    project_id: components["parameters"]["ProjectId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["AssignFolderRequest"];
+                };
+            };
+            responses: {
+                /** @description Đã cập nhật thư mục cho các file */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AssignFolderResponse"];
+                    };
+                };
+                403: components["responses"]["Forbidden"];
+                /** @description Không tìm thấy project */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/folders:rename": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Đổi tên thư mục hoặc gỡ nhóm đưa file về ngoài (không xóa file) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    project_id: components["parameters"]["ProjectId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["RenameFolderRequest"];
+                };
+            };
+            responses: {
+                /** @description Đã đổi tên / gỡ thư mục */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["RenameFolderResponse"];
+                    };
+                };
+                403: components["responses"]["Forbidden"];
+                /** @description Không tìm thấy project */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/pipeline:retry-failed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Xếp hàng chạy lại toàn bộ (hoặc nhóm đã chọn) các file bị lỗi từ bước lỗi */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    project_id: components["parameters"]["ProjectId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["RetryFailedPipelineRequest"];
+                };
+            };
+            responses: {
+                /** @description Đã xếp hàng chạy lại các file lỗi */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["RetryFailedPipelineResponse"];
+                    };
+                };
+                403: components["responses"]["Forbidden"];
+                /** @description Không tìm thấy project */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
             };
         };
         delete?: never;
@@ -2995,6 +3155,32 @@ export interface components {
             deleted_count: number;
             deleted_ids: string[];
         };
+        AssignFolderRequest: {
+            audio_ids: string[];
+            folder_name?: string | null;
+        };
+        AssignFolderResponse: {
+            updated_count: number;
+            folder_name?: string | null;
+            audio_ids: string[];
+        };
+        RenameFolderRequest: {
+            old_name: string;
+            new_name?: string | null;
+        };
+        RenameFolderResponse: {
+            old_name: string;
+            new_name?: string | null;
+            updated_count: number;
+        };
+        RetryFailedPipelineRequest: {
+            audio_ids?: string[] | null;
+        };
+        RetryFailedPipelineResponse: {
+            retried_count: number;
+            skipped_count: number;
+            audio_ids: string[];
+        };
         IngestItemPreview: {
             name: string;
             source_key: string;
@@ -3038,6 +3224,7 @@ export interface components {
             id: string;
             project_id: string;
             name: string;
+            folder_name?: string | null;
             source: string;
             source_key?: string | null;
             content_hash?: string | null;

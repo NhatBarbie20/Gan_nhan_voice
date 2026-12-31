@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import time
 import wave
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,11 @@ import httpx
 from voice_pipeline.adapters.base import AsrAdapter
 
 DEFAULT_MODEL_VERSION = "thinklabs-stt-v1/gipformer-65M-rnnt"
+_RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+
+
+def _is_retryable_status(code: int) -> bool:
+    return code in _RETRYABLE_STATUS_CODES
 
 
 def slice_wav_bytes(wav_path: str | Path, start_ms: int, end_ms: int) -> bytes:
@@ -46,6 +52,8 @@ class ThinklabsSttAdapter(AsrAdapter):
         batch_size: int = 32,
         timeout_s: float = 60.0,
         model_version: str = DEFAULT_MODEL_VERSION,
+        max_retries: int = 3,
+        backoff_base_s: float = 1.0,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
@@ -53,6 +61,8 @@ class ThinklabsSttAdapter(AsrAdapter):
         self.batch_size = max(1, min(64, batch_size))
         self.timeout_s = timeout_s
         self.model_version = model_version
+        self.max_retries = max(0, max_retries)
+        self.backoff_base_s = max(0.0, backoff_base_s)
         self._transport = transport
 
     def check_health(self) -> dict[str, Any]:
@@ -74,13 +84,38 @@ class ThinklabsSttAdapter(AsrAdapter):
             for offset in range(0, len(slices), self.batch_size):
                 chunk = slices[offset : offset + self.batch_size]
                 files = [("files", (name, data, "audio/wav")) for name, data in chunk]
-                resp = client.post(
-                    f"{self.base_url}/stt/v1/transcribe-batch",
-                    headers=headers,
-                    files=files,
-                )
-                resp.raise_for_status()
-                body = resp.json()
+                body: dict[str, Any] | None = None
+                for attempt in range(self.max_retries + 1):
+                    try:
+                        resp = client.post(
+                            f"{self.base_url}/stt/v1/transcribe-batch",
+                            headers=headers,
+                            files=files,
+                        )
+                        resp.raise_for_status()
+                        body = resp.json()
+                        break
+                    except httpx.HTTPStatusError as exc:
+                        status_code = exc.response.status_code
+                        if not _is_retryable_status(status_code) or attempt >= self.max_retries:
+                            raise
+                        delay = self.backoff_base_s * (2**attempt)
+                        retry_after = exc.response.headers.get("Retry-After")
+                        if retry_after:
+                            try:
+                                delay = min(15.0, max(0.0, float(retry_after)))
+                            except ValueError:
+                                pass
+                        if delay > 0:
+                            time.sleep(delay)
+                    except (httpx.TimeoutException, httpx.TransportError):
+                        if attempt >= self.max_retries:
+                            raise
+                        delay = self.backoff_base_s * (2**attempt)
+                        if delay > 0:
+                            time.sleep(delay)
+
+                assert body is not None
                 batch_results = body.get("results", [])
                 if len(batch_results) != len(chunk):
                     raise RuntimeError(

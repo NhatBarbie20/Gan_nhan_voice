@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     initial_superadmin_name: str = "Super Admin"
 
     pipeline_mode: str = "stub"
+    pipeline_workers: int = 2
+    pipeline_dispatcher_poll_seconds: float = 2.0
     models_config_path: str = "configs/models.example.yaml"
     sentry_dsn: str = ""
     cors_origins: str = "http://localhost:5173"

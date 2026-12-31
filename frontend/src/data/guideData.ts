@@ -209,10 +209,10 @@ export const SCREEN_GUIDES: ScreenGuide[] = [
     roles: ["super_admin", "admin"],
     guideHash: "screens",
     steps: [
-      "Mở khung Nhập dữ liệu khi cần Upload file lẻ, quét Drop-zone server hoặc sync MinIO bucket.",
-      "Chế độ 'Theo File & Phân bổ đoạn': quan sát thanh phân bổ đoạn theo màu từng Annotator (#1–#16), bấm vào thanh hoặc dấu + để mở rộng và tích chọn từng đoạn lẻ.",
-      "Chế độ 'Danh sách đoạn': lọc phẳng theo file, người phụ trách (gồm Chưa giao), ưu tiên Đỏ/Vàng/Xanh hoặc từ khóa ASR để giao trực tiếp.",
-      "Chọn 1 hoặc nhiều Annotator ở thanh xanh phía trên rồi bấm Giao đoạn / Chia đều đoạn / San đều chưa làm.",
+      "Kéo thả file lẻ hoặc cả thư mục vào khung Thêm file (bấm 'Hướng dẫn Server / MinIO' để xem lệnh copy/rsync, mc mirror & CLI sync khi đẩy dữ liệu lớn).",
+      "Trong tab 'Theo file': tích chọn file (có thể Chọn tất cả hoặc nhập STT như 1-5, 8) để gộp vào thư mục, đổi tên/gỡ nhóm thư mục, hoặc mở rộng thanh Phân công để chọn từng đoạn lẻ.",
+      "Chế độ 'Tất cả đoạn': lọc phẳng theo file, người phụ trách (gồm Chưa giao), ưu tiên Đỏ/Vàng/Xanh hoặc từ khóa ASR để giao trực tiếp.",
+      "Chọn 1 hoặc nhiều Annotator ở thanh xanh phía trên rồi bấm Giao việc / Chia đều / San đều phần còn lại.",
     ],
     tips: [
       "Đoạn đã làm hoặc đã chấm verdict luôn được bảo vệ, không bị ghi đè khi phân lại.",

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 from collections import Counter
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -38,6 +38,7 @@ from voice_api.services.ingest import (
     AudioNotFoundError,
     ProjectNotFoundError,
     SegmentDetailResponse,
+    _chunked,
     compute_needs_rework_ids,
 )
 from voice_api.services.pipeline_runner import (
@@ -48,6 +49,8 @@ from voice_api.services.pipeline_runner import (
 )
 from voice_api.services.reviews import ReviewerAssignmentBrief, ReviewService
 from voice_api.services.storage import MinioStorageService
+
+_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 class SegmentNotFoundError(LookupError):
@@ -337,8 +340,9 @@ class WorkspaceService:
         assignee_id: str | None = None,
     ) -> ProjectStatsResponse:
         project = self._require_project(project_id)
-        stmt = select(AudioFile).where(AudioFile.project_id == project_id)
+        audios_stmt = select(AudioFile).where(AudioFile.project_id == project_id)
         my_tasks_by_audio: dict[str, list[Task]] = {}
+        task_audio_id_set: set[str] | None = None
         if assignee_id is not None:
             my_tasks = (
                 self.db.execute(
@@ -354,13 +358,21 @@ class WorkspaceService:
             for t in my_tasks:
                 my_tasks_by_audio.setdefault(t.audio_id, []).append(t)
             task_audio_ids = list(my_tasks_by_audio.keys())
-            if task_audio_ids:
-                stmt = stmt.where(
+            if not task_audio_ids:
+                audios_stmt = audios_stmt.where(AudioFile.assignee_id == assignee_id)
+            elif len(task_audio_ids) <= 400:
+                audios_stmt = audios_stmt.where(
                     (AudioFile.assignee_id == assignee_id) | AudioFile.id.in_(task_audio_ids)
                 )
             else:
-                stmt = stmt.where(AudioFile.assignee_id == assignee_id)
-        audios = self.db.execute(stmt.order_by(AudioFile.created_at.desc())).scalars().all()
+                task_audio_id_set = set(task_audio_ids)
+        audios = list(
+            self.db.execute(audios_stmt.order_by(AudioFile.created_at.desc())).scalars().all()
+        )
+        if task_audio_id_set is not None:
+            audios = [
+                a for a in audios if a.assignee_id == assignee_id or a.id in task_audio_id_set
+            ]
         audio_ids = [a.id for a in audios]
         total_duration_s = round(sum(float(a.duration_s or 0.0) for a in audios), 3)
         file_status_counts = Counter(a.status for a in audios)
@@ -371,18 +383,20 @@ class WorkspaceService:
         segs: list[Segment] = []
         speakers_count = 0
         if audio_ids:
-            jobs = (
-                self.db.execute(select(Job).where(Job.audio_id.in_(audio_ids))).scalars().all()
-            )
-            segs = (
-                self.db.execute(
-                    select(Segment).where(
-                        Segment.audio_id.in_(audio_ids), Segment.superseded.is_(False)
-                    )
+            for chunk in _chunked(audio_ids):
+                jobs.extend(
+                    self.db.execute(select(Job).where(Job.audio_id.in_(chunk))).scalars().all()
                 )
-                .scalars()
-                .all()
-            )
+            for chunk in _chunked(audio_ids):
+                segs.extend(
+                    self.db.execute(
+                        select(Segment).where(
+                            Segment.audio_id.in_(chunk), Segment.superseded.is_(False)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
             if assignee_id is not None:
                 audio_by_id = {a.id: a for a in audios}
                 filtered_segs: list[Segment] = []
@@ -396,13 +410,14 @@ class WorkspaceService:
                     elif any(s.id in (t.segment_ids or []) for t in a_tasks):
                         filtered_segs.append(s)
                 segs = filtered_segs
-            speakers_count = len(
-                self.db.execute(
-                    select(FileSpeaker.id).where(FileSpeaker.audio_id.in_(audio_ids))
+            for chunk in _chunked(audio_ids):
+                speakers_count += len(
+                    self.db.execute(
+                        select(FileSpeaker.id).where(FileSpeaker.audio_id.in_(chunk))
+                    )
+                    .scalars()
+                    .all()
                 )
-                .scalars()
-                .all()
-            )
 
         seg_ids = [s.id for s in segs]
         seg_count_by_audio = Counter(s.audio_id for s in segs)
@@ -418,14 +433,18 @@ class WorkspaceService:
         latest_judgements: dict[str, AsrJudgement] = {}
 
         if seg_ids:
-            trs = (
-                self.db.execute(
-                    select(Transcript)
-                    .where(Transcript.segment_id.in_(seg_ids))
-                    .order_by(Transcript.created_at.desc())
+            trs: list[Transcript] = []
+            for chunk in _chunked(seg_ids):
+                trs.extend(
+                    self.db.execute(
+                        select(Transcript).where(Transcript.segment_id.in_(chunk))
+                    )
+                    .scalars()
+                    .all()
                 )
-                .scalars()
-                .all()
+            trs.sort(
+                key=lambda t: ensure_utc(t.created_at) or _EPOCH_UTC,
+                reverse=True,
             )
             for tr in trs:
                 if tr.source == "asr" and tr.segment_id not in asr_texts:
@@ -433,14 +452,18 @@ class WorkspaceService:
                 if tr.source == "human":
                     human_edit_seg_ids.add(tr.segment_id)
 
-            judgements = (
-                self.db.execute(
-                    select(AsrJudgement)
-                    .where(AsrJudgement.segment_id.in_(seg_ids))
-                    .order_by(AsrJudgement.created_at.desc())
+            judgements: list[AsrJudgement] = []
+            for chunk in _chunked(seg_ids):
+                judgements.extend(
+                    self.db.execute(
+                        select(AsrJudgement).where(AsrJudgement.segment_id.in_(chunk))
+                    )
+                    .scalars()
+                    .all()
                 )
-                .scalars()
-                .all()
+            judgements.sort(
+                key=lambda j: ensure_utc(j.created_at) or _EPOCH_UTC,
+                reverse=True,
             )
             for j in judgements:
                 latest_judgements.setdefault(j.segment_id, j)
@@ -1000,7 +1023,10 @@ class WorkspaceService:
     ) -> dict[str, Any]:
         project = self._require_project(project_id)
         if payload.name is not None:
-            project.name = payload.name
+            clean_name = payload.name.strip()
+            if not clean_name:
+                raise ValueError("Tên project không được để trống.")
+            project.name = clean_name
         if payload.purposes is not None:
             project.purposes = payload.purposes
         if payload.label_schema is not None:

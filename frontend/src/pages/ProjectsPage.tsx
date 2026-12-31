@@ -1,4 +1,4 @@
-import { DeleteOutlined, PlusOutlined, SaveOutlined, TeamOutlined, UserAddOutlined } from "@ant-design/icons";
+import { DeleteOutlined, EditOutlined, PlusOutlined, SaveOutlined, TeamOutlined, UserAddOutlined } from "@ant-design/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
@@ -61,6 +61,8 @@ export default function ProjectsPage() {
     description?: string;
     purposes: string[];
   }>();
+  const [renameProjOpen, setRenameProjOpen] = useState(false);
+  const [renameValue, setRenameValue] = useState("");
 
   const [selectedUserId, setSelectedUserId] = useState<string | undefined>(undefined);
   const [selectedRole, setSelectedRole] = useState<"annotator" | "reviewer" | "admin">("annotator");
@@ -147,6 +149,24 @@ export default function ProjectsPage() {
     onError: (err: Error) => notify("error", err.message),
   });
 
+  const renameProjectMutation = useMutation({
+    mutationFn: (newName: string) =>
+      apiFetch<Project>(`/projects/${project?.id ?? activeProjectId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ name: newName.trim() }),
+      }),
+    onSuccess: async (updated) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["projects"] }),
+        queryClient.invalidateQueries({ queryKey: ["project-stats", activeProjectId] }),
+      ]);
+      await refreshMe();
+      notify("success", `Đã đổi tên project thành "${updated.name}".`);
+      setRenameProjOpen(false);
+    },
+    onError: (err: Error) => notify("error", err.message),
+  });
+
   const createProjectMutation = useMutation({
     mutationFn: (values: { name: string; id?: string; description?: string; purposes: string[] }) =>
       apiFetch<Project>("/projects", {
@@ -208,9 +228,22 @@ export default function ProjectsPage() {
   return (
     <Space direction="vertical" size={14} style={{ width: "100%" }}>
       <div className="page-bar">
-        <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>
-          {project?.name ?? activeProjectId}
-        </h1>
+        <Space size={8} align="center" wrap>
+          <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>
+            {project?.name ?? activeProjectId}
+          </h1>
+          <Button
+            size="small"
+            icon={<EditOutlined />}
+            disabled={!project}
+            onClick={() => {
+              setRenameValue(project?.name ?? "");
+              setRenameProjOpen(true);
+            }}
+          >
+            Đổi tên
+          </Button>
+        </Space>
         <Button icon={<PlusOutlined />} onClick={() => setCreateProjOpen(true)}>
           Tạo Project
         </Button>
@@ -481,6 +514,35 @@ export default function ProjectsPage() {
           ]}
         />
       </Card>
+
+      <Modal
+        title="Đổi tên Project"
+        open={renameProjOpen}
+        onCancel={() => setRenameProjOpen(false)}
+        onOk={() => {
+          const clean = renameValue.trim();
+          if (!clean) {
+            notify("error", "Tên project không được để trống.");
+            return;
+          }
+          renameProjectMutation.mutate(clean);
+        }}
+        okText="Lưu tên"
+        cancelText="Hủy"
+        confirmLoading={renameProjectMutation.isPending}
+      >
+        <Input
+          aria-label="Tên project mới"
+          value={renameValue}
+          onChange={(e) => setRenameValue(e.target.value)}
+          onPressEnter={() => {
+            const clean = renameValue.trim();
+            if (clean) renameProjectMutation.mutate(clean);
+          }}
+          placeholder="Nhập tên project mới..."
+          autoFocus
+        />
+      </Modal>
 
       <Modal
         title="Tạo project mới"

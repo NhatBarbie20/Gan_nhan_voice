@@ -310,9 +310,19 @@ paths:
                 items: { $ref: '#/components/schemas/AudioFileDetail' }
     post:
       tags: [audio]
-      summary: Upload audio/video (extract-only) và chạy pipeline 6 bước nền
+      summary: Upload file/thư mục (stream chunk 1 MiB, hỗ trợ video extract-only) và đẩy pipeline
       parameters:
         - $ref: '#/components/parameters/ProjectId'
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+                consent_ok: { type: boolean, default: true }
+                folder_name: { type: string, nullable: true }
       responses:
         '201':
           description: Upload accepted, pipeline queued
@@ -321,6 +331,66 @@ paths:
               schema: { $ref: '#/components/schemas/AudioFileDetail' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
+
+  /projects/{project_id}/audio:set-folder:
+    post:
+      tags: [audio]
+      summary: Gộp nhiều file vào 1 thư mục hoặc gỡ khỏi thư mục (Admin)
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AssignFolderRequest' }
+      responses:
+        '200':
+          description: Đã cập nhật thư mục cho các file
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AssignFolderResponse' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Không tìm thấy project }
+
+  /projects/{project_id}/folders:rename:
+    post:
+      tags: [audio]
+      summary: Đổi tên thư mục hoặc gỡ nhóm đưa file về ngoài (không xóa file)
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RenameFolderRequest' }
+      responses:
+        '200':
+          description: Đã đổi tên / gỡ thư mục
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RenameFolderResponse' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Không tìm thấy project }
+
+  /projects/{project_id}/pipeline:retry-failed:
+    post:
+      tags: [audio]
+      summary: Xếp hàng chạy lại toàn bộ (hoặc nhóm đã chọn) các file bị lỗi từ bước lỗi
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RetryFailedPipelineRequest' }
+      responses:
+        '200':
+          description: Đã xếp hàng chạy lại các file lỗi
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RetryFailedPipelineResponse' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Không tìm thấy project }
 
   /projects/{project_id}/audio:batch-delete:
     post:
@@ -1736,6 +1806,59 @@ components:
           type: array
           items: { type: string }
 
+    AssignFolderRequest:
+      type: object
+      required: [audio_ids]
+      properties:
+        audio_ids:
+          type: array
+          minItems: 1
+          items: { type: string }
+        folder_name: { type: string, nullable: true }
+
+    AssignFolderResponse:
+      type: object
+      required: [updated_count, audio_ids]
+      properties:
+        updated_count: { type: integer }
+        folder_name: { type: string, nullable: true }
+        audio_ids:
+          type: array
+          items: { type: string }
+
+    RenameFolderRequest:
+      type: object
+      required: [old_name]
+      properties:
+        old_name: { type: string }
+        new_name: { type: string, nullable: true }
+
+    RenameFolderResponse:
+      type: object
+      required: [old_name, updated_count]
+      properties:
+        old_name: { type: string }
+        new_name: { type: string, nullable: true }
+        updated_count: { type: integer }
+
+    RetryFailedPipelineRequest:
+      type: object
+      properties:
+        audio_ids:
+          type: array
+          nullable: true
+          items: { type: string }
+
+    RetryFailedPipelineResponse:
+      type: object
+      required: [retried_count, skipped_count, audio_ids]
+      properties:
+        retried_count: { type: integer }
+        skipped_count: { type: integer }
+        audio_ids:
+          type: array
+          items: { type: string }
+
     IngestItemPreview:
       type: object
       required: [name, source_key, media_kind, original_ext, size_bytes, action]
@@ -1794,6 +1917,7 @@ components:
         id: { type: string }
         project_id: { type: string }
         name: { type: string }
+        folder_name: { type: string, nullable: true }
         source: { type: string }
         source_key: { type: string, nullable: true }
         content_hash: { type: string, nullable: true }

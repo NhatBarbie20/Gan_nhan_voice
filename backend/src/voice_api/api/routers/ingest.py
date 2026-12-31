@@ -34,6 +34,8 @@ from voice_api.core.config import Settings, get_settings
 from voice_api.db.models import Project, User
 from voice_api.db.session import get_db
 from voice_api.services.ingest import (
+    AssignFolderRequest,
+    AssignFolderResponse,
     AudioFileDetailResponse,
     AudioNotFoundError,
     BatchDeleteAudioRequest,
@@ -47,10 +49,14 @@ from voice_api.services.ingest import (
     MinioSyncRequest,
     ProjectNotFoundError,
     ProjectSegmentPoolResponse,
+    RenameFolderRequest,
+    RenameFolderResponse,
+    RetryFailedPipelineRequest,
+    RetryFailedPipelineResponse,
     SegmentDetailResponse,
     VadRerunBlockedError,
 )
-from voice_api.services.pipeline_runner import submit_pipeline_job
+from voice_api.services.pipeline_runner import submit_pipeline_job, wake_pipeline_dispatcher
 from voice_api.services.storage import MinioStorageService, get_storage_service
 
 router = APIRouter(tags=["ingest"])
@@ -192,12 +198,13 @@ def list_audio_speakers(
     "/projects/{project_id}/audio",
     response_model=AudioFileDetailResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Upload file lẻ (audio/video extract-only) và đẩy pipeline vào ThreadPool nền",
+    summary="Upload file/thư mục (stream chunk 1 MiB, hỗ trợ video extract-only) và đẩy pipeline",
 )
 async def upload_project_audio(
     project_id: str,
     file: Annotated[UploadFile, File()],
     consent_ok: Annotated[bool, Form()] = True,
+    folder_name: Annotated[str | None, Form()] = None,
     current_user: User = Depends(get_current_user),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
     service: IngestService = Depends(get_ingest_service),  # noqa: B008
@@ -205,15 +212,15 @@ async def upload_project_audio(
     storage: MinioStorageService = Depends(get_storage_service),  # noqa: B008
 ) -> AudioFileDetailResponse:
     require_project_roles(db, current_user, project_id, ADMIN_ROLES)
-    content = await file.read()
     try:
-        # Run blocking disk/hash/DB/fast-fail MinIO work off the asyncio event loop.
+        # Stream directly from SpooledTemporaryFile off the event loop (zero full-RAM buffer).
         detail = await run_in_threadpool(
-            service.upload_single_file,
+            service.upload_stream_file,
             project_id,
             file.filename or "",
-            content,
+            file.file,
             consent_ok,
+            folder_name,
             current_user.id,
         )
     except ProjectNotFoundError as exc:
@@ -225,6 +232,46 @@ async def upload_project_audio(
 
     submit_pipeline_job(detail.id, "normalize", settings=settings, storage=storage)
     return detail
+
+
+@router.post(
+    "/projects/{project_id}/audio:set-folder",
+    response_model=AssignFolderResponse,
+    summary="Gộp nhiều file vào 1 thư mục hoặc gỡ khỏi thư mục (Admin)",
+)
+def set_audio_folder(
+    project_id: str,
+    body: AssignFolderRequest,
+    current_user: User = Depends(get_current_user),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+    service: IngestService = Depends(get_ingest_service),  # noqa: B008
+) -> AssignFolderResponse:
+    require_project_roles(db, current_user, project_id, ADMIN_ROLES)
+    try:
+        return service.assign_folder(project_id, body, actor_id=current_user.id)
+    except ProjectNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.post(
+    "/projects/{project_id}/folders:rename",
+    response_model=RenameFolderResponse,
+    summary="Đổi tên thư mục hoặc gỡ nhóm đưa file về ngoài (không xóa file)",
+)
+def rename_folder(
+    project_id: str,
+    body: RenameFolderRequest,
+    current_user: User = Depends(get_current_user),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+    service: IngestService = Depends(get_ingest_service),  # noqa: B008
+) -> RenameFolderResponse:
+    require_project_roles(db, current_user, project_id, ADMIN_ROLES)
+    try:
+        return service.rename_folder(project_id, body, actor_id=current_user.id)
+    except ProjectNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.delete(
@@ -295,6 +342,33 @@ def rerun_pipeline(
 
 
 @router.post(
+    "/projects/{project_id}/pipeline:retry-failed",
+    response_model=RetryFailedPipelineResponse,
+    summary="Xếp hàng chạy lại toàn bộ (hoặc nhóm đã chọn) các file bị lỗi từ bước lỗi",
+)
+def retry_failed_pipeline(
+    project_id: str,
+    body: RetryFailedPipelineRequest | None = None,
+    current_user: User = Depends(get_current_user),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+    service: IngestService = Depends(get_ingest_service),  # noqa: B008
+) -> RetryFailedPipelineResponse:
+    require_project_roles(db, current_user, project_id, ADMIN_ROLES)
+    req = body or RetryFailedPipelineRequest()
+    try:
+        res = service.retry_failed_pipeline(
+            project_id=project_id,
+            audio_ids=req.audio_ids,
+            actor_id=current_user.id,
+        )
+    except ProjectNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    if res.retried_count > 0:
+        wake_pipeline_dispatcher()
+    return res
+
+
+@router.post(
     "/projects/{project_id}/ingest/dropzone:sync",
     response_model=IngestSyncResponse,
     summary="Quét thư mục Drop-zone trên server và đẩy job normalize (audio + video extract-only)",
@@ -325,9 +399,8 @@ def sync_dropzone(
     except ProjectNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
-    if not req.dry_run:
-        for aid in res.audio_ids:
-            submit_pipeline_job(aid, "normalize", settings=settings, storage=storage)
+    if not req.dry_run and res.audio_ids:
+        wake_pipeline_dispatcher()
     return res
 
 
@@ -358,9 +431,8 @@ def sync_minio(
     except ProjectNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
-    if not req.dry_run:
-        for aid in res.audio_ids:
-            submit_pipeline_job(aid, "normalize", settings=settings, storage=storage)
+    if not req.dry_run and res.audio_ids:
+        wake_pipeline_dispatcher()
     return res
 
 

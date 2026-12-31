@@ -1,32 +1,44 @@
 import {
   AudioOutlined,
+  BookOutlined,
   CheckCircleOutlined,
   ClockCircleOutlined,
   CloseCircleOutlined,
-  CloudServerOutlined,
   DeleteOutlined,
   DownOutlined,
+  EditOutlined,
   EyeOutlined,
+  FolderAddOutlined,
   FolderOpenOutlined,
+  FolderOutlined,
   InboxOutlined,
   LoadingOutlined,
   LockOutlined,
   MinusCircleOutlined,
   PauseCircleOutlined,
+  PlayCircleOutlined,
   ReloadOutlined,
+  RightOutlined,
   SearchOutlined,
-  SyncOutlined,
+  StopOutlined,
   TeamOutlined,
   UpOutlined,
+  UploadOutlined,
 } from "@ant-design/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
+  AutoComplete,
   Badge,
   Button,
   Card,
+  Checkbox,
+  Divider,
   Input,
+  Modal,
+  Pagination,
   Popconfirm,
+  Progress,
   Segmented,
   Select,
   Space,
@@ -36,13 +48,11 @@ import {
   Tag,
   Tooltip,
   Typography,
-  Upload,
 } from "antd";
-import type { UploadProps } from "antd";
-import { useMemo, useState, type Key } from "react";
+import { useEffect, useMemo, useRef, useState, type Key } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { apiFetch, apiUploadFormData } from "../api/client";
+import { ApiError, apiFetch, apiUploadFormData } from "../api/client";
 import type { components } from "../api/schema";
 import { AudioDetailDrawer, type AudioFileDetail } from "../components/AudioDetailDrawer";
 import {
@@ -51,27 +61,67 @@ import {
 } from "../components/SegmentAllocationBar";
 import { useAuth } from "../context/RolePreviewContext";
 import { getAnnotatorColor, shortDisplayName } from "../utils/annotatorColors";
-import { endOfDayVNToIso, formatTimeVN } from "../utils/datetime";
+import { endOfDayVNToIso } from "../utils/datetime";
+import {
+  extractFilesFromDrop,
+  extractFilesFromInput,
+  parseIndexSelection,
+  type DroppedMediaItem,
+} from "../utils/folderUpload";
 
-type IngestSyncResponse = components["schemas"]["IngestSyncResponse"];
-type IngestItemPreview = components["schemas"]["IngestItemPreview"];
 type DeleteAudioResponse = components["schemas"]["DeleteAudioResponse"];
 type BatchDeleteAudioResponse = components["schemas"]["BatchDeleteAudioResponse"];
 type BatchAssignSplitResponse = components["schemas"]["BatchAssignSplitResponse"];
 type BatchAssignSegmentsResponse = components["schemas"]["BatchAssignSegmentsResponse"];
 type ProjectSegmentPoolResponse = components["schemas"]["ProjectSegmentPoolResponse"];
 type ProjectMember = components["schemas"]["ProjectMemberResponse"];
+type AssignFolderResponse = components["schemas"]["AssignFolderResponse"];
+type RenameFolderResponse = components["schemas"]["RenameFolderResponse"];
+type RetryFailedPipelineResponse = components["schemas"]["RetryFailedPipelineResponse"];
 
-interface SyncLogEntry {
-  key: string;
-  at: string;
-  mode: "dropzone" | "minio";
-  dryRun: boolean;
-  response: IngestSyncResponse;
+type UploadErrorItem = {
+  name: string;
+  reason: string;
+  isDuplicate: boolean;
+  retryItem?: DroppedMediaItem;
+};
+
+type UploadQueueState = {
+  active: boolean;
+  paused: boolean;
+  cancelled: boolean;
+  done: number;
+  succeeded: number;
+  failed: number;
+  duplicates: number;
+  skippedUnsupported: number;
+  total: number;
+  currentName: string;
+  showErrors: boolean;
+  errors: UploadErrorItem[];
+};
+
+const UPLOAD_CONCURRENCY = 3;
+const UPLOAD_REFRESH_EVERY = 25;
+const UPLOAD_REFRESH_MIN_MS = 4000;
+const MODAL_PAGE_SIZE = 50;
+const RETRYABLE_HTTP_STATUS = new Set([429, 502, 503, 504]);
+
+function isRetryableUploadError(err: unknown): boolean {
+  if (err instanceof ApiError) {
+    return RETRYABLE_HTTP_STATUS.has(err.status);
+  }
+  // Network/fetch failure without HTTP status is transient and safe to retry.
+  return true;
+}
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 const ACCEPTED_EXTENSIONS =
   ".wav,.mp3,.m4a,.flac,.ogg,.opus,.aac,.wma,.amr,.aiff,.mp4,.mov,.mkv,.webm,.avi,.m4v,.ts,.3gp,.json,.ctm,.srt";
+const ACCEPTED_EXT_SET = new Set(ACCEPTED_EXTENSIONS.split(",").map((s) => s.toLowerCase()));
 
 const STEP_SHORT: Record<string, string> = {
   normalize: "Chuẩn hóa",
@@ -158,34 +208,45 @@ function renderCompactStepPill(step: string, state: string, error?: string | nul
   );
 }
 
-function renderPreviewActionTag(action: IngestItemPreview["action"]) {
-  if (action === "queued") return <Tag color="success">Đã thêm</Tag>;
-  if (action === "would_queue") return <Tag color="processing">Sẽ thêm mới</Tag>;
-  if (action === "duplicate") return <Tag color="warning">Trùng lặp</Tag>;
-  return <Tag>Bỏ qua</Tag>;
-}
-
 export default function FilesAndAssignPage() {
   const { activeProjectId, notify } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
-  const [activeTab, setActiveTab] = useState<"by-file" | "pool" | "sync-log">("by-file");
-  const [ingestCollapsed, setIngestCollapsed] = useState(true);
+  const [activeTab, setActiveTab] = useState<"by-file" | "pool">("by-file");
+  const [ingestCollapsed, setIngestCollapsed] = useState(false);
   const [consentOk, setConsentOk] = useState(true);
-  const [uploadingFiles, setUploadingFiles] = useState<string[]>([]);
-  const [dropzoneSubdir, setDropzoneSubdir] = useState("");
-  const [minioPrefix, setMinioPrefix] = useState("");
-  const [previewResponse, setPreviewResponse] = useState<IngestSyncResponse | null>(null);
-  const [syncLogs, setSyncLogs] = useState<SyncLogEntry[]>([]);
+  const [instructionOpen, setInstructionOpen] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [uploadQueue, setUploadQueue] = useState<UploadQueueState | null>(null);
+  const uploadPausedRef = useRef(false);
+  const uploadCancelledRef = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
 
-  // By-file filters & selection
+  useEffect(() => {
+    if (folderInputRef.current) {
+      folderInputRef.current.setAttribute("webkitdirectory", "");
+      folderInputRef.current.setAttribute("directory", "");
+    }
+  }, [ingestCollapsed]);
+
+  // By-file filters, folder grouping & selection
   const [statusFilter, setStatusFilter] = useState<
     "all" | "pending" | "unassigned" | "assigned" | "failed"
   >("all");
   const [searchText, setSearchText] = useState("");
   const [selectedAudioKeys, setSelectedAudioKeys] = useState<Key[]>([]);
   const [expandedAudioKeys, setExpandedAudioKeys] = useState<Key[]>([]);
+  const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
+  const [groupModalOpen, setGroupModalOpen] = useState(false);
+  const [groupTargetName, setGroupTargetName] = useState("");
+  const [modalSelectedIds, setModalSelectedIds] = useState<string[]>([]);
+  const [modalIndexInput, setModalIndexInput] = useState("");
+  const [modalSearch, setModalSearch] = useState("");
+  const [modalPage, setModalPage] = useState(1);
+  const [renameTargetFolder, setRenameTargetFolder] = useState<string | null>(null);
+  const [renameFolderName, setRenameFolderName] = useState("");
 
   // Segment Pool filters & selection
   const [poolAudioFilter, setPoolAudioFilter] = useState<string>("all");
@@ -214,7 +275,8 @@ export default function FilesAndAssignPage() {
           r.status === "pending" ||
           r.jobs.some((j) => j.state === "running" || j.state === "queued"),
       );
-      return hasActive ? 2000 : false;
+      if (!hasActive) return false;
+      return rows.length > 200 ? 5000 : 4000;
     },
     retry: 1,
   });
@@ -289,7 +351,10 @@ export default function FilesAndAssignPage() {
   const filteredFiles = useMemo(() => {
     const q = searchText.trim().toLowerCase();
     return allFiles.filter((f) => {
-      if (q && !f.name.toLowerCase().includes(q)) return false;
+      if (q) {
+        const hay = `${f.name} ${f.folder_name ?? ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
       const isFullyUnassigned = (f.assignments?.length ?? 0) === 0 && !f.assignee_id;
       const hasUnassignedSegs = (f.unassigned_segment_count ?? 0) > 0;
       if (statusFilter === "pending") return f.status === "pending";
@@ -299,6 +364,46 @@ export default function FilesAndAssignPage() {
       return true;
     });
   }, [allFiles, statusFilter, searchText]);
+
+  const existingFolderNames = useMemo(() => {
+    const set = new Set<string>();
+    for (const f of allFiles) {
+      if (f.folder_name) set.add(f.folder_name);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, "vi"));
+  }, [allFiles]);
+
+  const { folderGroups, ungroupedFiles, orderedVisibleFiles, audioIndexMap } = useMemo(() => {
+    const map = new Map<string, AudioFileDetail[]>();
+    const ungrouped: AudioFileDetail[] = [];
+    for (const f of filteredFiles) {
+      if (f.folder_name) {
+        const list = map.get(f.folder_name);
+        if (list) list.push(f);
+        else map.set(f.folder_name, [f]);
+      } else {
+        ungrouped.push(f);
+      }
+    }
+    const groups = Array.from(map.entries())
+      .sort(([a], [b]) => a.localeCompare(b, "vi"))
+      .map(([name, files]) => ({
+        name,
+        files,
+        segmentCount: files.reduce((sum, x) => sum + (x.segment_count ?? 0), 0),
+      }));
+    const ordered = [...groups.flatMap((g) => g.files), ...ungrouped];
+    const idxMap = new Map<string, number>();
+    ordered.forEach((f, idx) => idxMap.set(f.id, idx + 1));
+    return {
+      folderGroups: groups,
+      ungroupedFiles: ungrouped,
+      orderedVisibleFiles: ordered,
+      audioIndexMap: idxMap,
+    };
+  }, [filteredFiles]);
+
+  const hasAnyFolder = folderGroups.length > 0;
 
   const selectedFiles = useMemo(() => {
     const keySet = new Set(selectedAudioKeys.map(String));
@@ -433,66 +538,52 @@ export default function FilesAndAssignPage() {
     ]);
   };
 
-  const dropzoneMutation = useMutation({
-    mutationFn: (dryRun: boolean) =>
-      apiFetch<IngestSyncResponse>(`/projects/${activeProjectId}/ingest/dropzone:sync`, {
+  const setFolderMutation = useMutation({
+    mutationFn: (payload: { audio_ids: string[]; folder_name: string | null }) =>
+      apiFetch<AssignFolderResponse>(`/projects/${activeProjectId}/audio:set-folder`, {
         method: "POST",
-        body: JSON.stringify({ subdir: dropzoneSubdir, dry_run: dryRun, consent_ok: consentOk }),
+        body: JSON.stringify(payload),
       }),
-    onSuccess: (res, dryRun) => {
-      setPreviewResponse(res);
-      setSyncLogs((prev) => [
-        {
-          key: `dz-${Date.now()}`,
-          at: formatTimeVN(new Date()),
-          mode: "dropzone",
-          dryRun,
-          response: res,
-        },
-        ...prev,
-      ]);
-      if (dryRun) {
+    onSuccess: async (res) => {
+      await queryClient.invalidateQueries({ queryKey: ["project-audio", activeProjectId] });
+      setGroupModalOpen(false);
+      setGroupTargetName("");
+      setModalSelectedIds([]);
+      setModalIndexInput("");
+      setModalSearch("");
+      setSelectedAudioKeys([]);
+      if (res.folder_name) {
+        notify("success", `Đã gộp ${res.updated_count} file vào thư mục "${res.folder_name}".`);
+      } else {
+        notify("success", `Đã đưa ${res.updated_count} file ra khỏi thư mục.`);
+      }
+    },
+    onError: (err: Error) => notify("error", `Lỗi gộp thư mục: ${err.message}`),
+  });
+
+  const renameFolderMutation = useMutation({
+    mutationFn: (payload: { old_name: string; new_name: string | null }) =>
+      apiFetch<RenameFolderResponse>(`/projects/${activeProjectId}/folders:rename`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+    onSuccess: async (res) => {
+      await queryClient.invalidateQueries({ queryKey: ["project-audio", activeProjectId] });
+      setRenameTargetFolder(null);
+      setRenameFolderName("");
+      if (res.new_name) {
         notify(
-          "info",
-          `Xem trước Drop-zone: quét ${res.scanned} file → ${res.queued} sẽ thêm, ${res.skipped_duplicate} trùng.`,
+          "success",
+          `Đã đổi tên thư mục "${res.old_name}" → "${res.new_name}" (${res.updated_count} file).`,
         );
       } else {
         notify(
           "success",
-          `Đã quét Drop-zone: xếp hàng ${res.queued} file mới, bỏ qua ${res.skipped_duplicate} trùng.`,
+          `Đã gỡ nhóm "${res.old_name}" (${res.updated_count} file được chuyển ra ngoài).`,
         );
-        queryClient.invalidateQueries({ queryKey: ["project-audio", activeProjectId] });
       }
     },
-    onError: (err: Error) => notify("error", `Lỗi quét Drop-zone: ${err.message}`),
-  });
-
-  const minioMutation = useMutation({
-    mutationFn: (dryRun: boolean) =>
-      apiFetch<IngestSyncResponse>(`/projects/${activeProjectId}/ingest/minio:sync`, {
-        method: "POST",
-        body: JSON.stringify({ prefix: minioPrefix, dry_run: dryRun, consent_ok: consentOk }),
-      }),
-    onSuccess: (res, dryRun) => {
-      setPreviewResponse(res);
-      setSyncLogs((prev) => [
-        {
-          key: `mc-${Date.now()}`,
-          at: formatTimeVN(new Date()),
-          mode: "minio",
-          dryRun,
-          response: res,
-        },
-        ...prev,
-      ]);
-      if (dryRun) {
-        notify("info", `Xem trước MinIO: quét ${res.scanned} object → ${res.queued} sẽ thêm.`);
-      } else {
-        notify("success", `Đã sync MinIO: xếp hàng ${res.queued} file mới.`);
-        queryClient.invalidateQueries({ queryKey: ["project-audio", activeProjectId] });
-      }
-    },
-    onError: (err: Error) => notify("error", `Lỗi sync MinIO: ${err.message}`),
+    onError: (err: Error) => notify("error", `Lỗi đổi tên thư mục: ${err.message}`),
   });
 
   const assignSplitMutation = useMutation({
@@ -554,27 +645,236 @@ export default function FilesAndAssignPage() {
     onError: (err: Error) => notify("error", `Lỗi phân công đoạn: ${err.message}`),
   });
 
-  const handleCustomUpload: UploadProps["customRequest"] = async (options) => {
-    const file = options.file as File;
-    setUploadingFiles((prev) => [...prev, file.name]);
-    const formData = new FormData();
-    formData.append("file", file);
-    formData.append("consent_ok", String(consentOk));
-    try {
-      const created = await apiUploadFormData<AudioFileDetail>(
-        `/projects/${activeProjectId}/audio`,
-        formData,
-      );
-      notify("success", `Đã tải "${created.name}" và xếp hàng xử lý.`);
-      await queryClient.invalidateQueries({ queryKey: ["project-audio", activeProjectId] });
-      options.onSuccess?.(created);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Upload thất bại";
-      notify("error", `Không thể tải "${file.name}": ${msg}`);
-      options.onError?.(err instanceof Error ? err : new Error(msg));
-    } finally {
-      setUploadingFiles((prev) => prev.filter((name) => name !== file.name));
+  const uploadMediaBatch = async (
+    items: DroppedMediaItem[],
+    opts?: { preSkipped?: number },
+  ) => {
+    if (items.length === 0) return;
+    const supported: DroppedMediaItem[] = [];
+    let skipped = opts?.preSkipped ?? 0;
+    for (const it of items) {
+      const name = it.file.name;
+      const dot = name.lastIndexOf(".");
+      const ext = dot >= 0 ? name.slice(dot).toLowerCase() : "";
+      if (it.file.size === 0 || name.startsWith(".") || !ACCEPTED_EXT_SET.has(ext)) {
+        skipped += 1;
+        continue;
+      }
+      supported.push(it);
     }
+    if (supported.length === 0) {
+      notify("warning", `Không có file media hợp lệ nào (bỏ qua ${skipped} file không hỗ trợ).`);
+      return;
+    }
+
+    uploadPausedRef.current = false;
+    uploadCancelledRef.current = false;
+
+    const total = supported.length;
+    let done = 0;
+    let succeeded = 0;
+    let failed = 0;
+    let duplicates = 0;
+    let cursor = 0;
+    let lastRefreshAt = Date.now();
+    let lastRefreshDone = 0;
+    const collectedErrors: UploadErrorItem[] = [];
+
+    const syncQueueUi = (currentName: string, extra?: Partial<UploadQueueState>) => {
+      setUploadQueue({
+        active: true,
+        paused: uploadPausedRef.current,
+        cancelled: uploadCancelledRef.current,
+        done,
+        succeeded,
+        failed,
+        duplicates,
+        skippedUnsupported: skipped,
+        total,
+        currentName,
+        showErrors: false,
+        errors: [...collectedErrors],
+        ...extra,
+      });
+    };
+
+    syncQueueUi(supported[0].file.name);
+
+    const uploadOneWithRetry = async (item: DroppedMediaItem): Promise<void> => {
+      const backoffs = [600, 1500];
+      for (let attempt = 0; attempt <= backoffs.length; attempt += 1) {
+        if (uploadCancelledRef.current) return;
+        const formData = new FormData();
+        formData.append("file", item.file);
+        formData.append("consent_ok", String(consentOk));
+        if (item.folderName) {
+          formData.append("folder_name", item.folderName);
+        }
+        try {
+          await apiUploadFormData<AudioFileDetail>(
+            `/projects/${activeProjectId}/audio`,
+            formData,
+          );
+          return;
+        } catch (err) {
+          const isDup = err instanceof ApiError && err.status === 409;
+          if (isDup || !isRetryableUploadError(err) || attempt >= backoffs.length) {
+            throw err;
+          }
+          await waitMs(backoffs[attempt]);
+        }
+      }
+    };
+
+    const worker = async () => {
+      while (true) {
+        while (uploadPausedRef.current && !uploadCancelledRef.current) {
+          await waitMs(200);
+        }
+        if (uploadCancelledRef.current) return;
+        const myIdx = cursor;
+        if (myIdx >= total) return;
+        cursor += 1;
+        const item = supported[myIdx];
+        syncQueueUi(item.file.name);
+        try {
+          await uploadOneWithRetry(item);
+          if (uploadCancelledRef.current) return;
+          succeeded += 1;
+        } catch (err) {
+          if (uploadCancelledRef.current) return;
+          const isDup = err instanceof ApiError && err.status === 409;
+          const reason = err instanceof Error ? err.message : "Upload thất bại";
+          if (isDup) {
+            duplicates += 1;
+            collectedErrors.push({ name: item.file.name, reason, isDuplicate: true });
+          } else {
+            failed += 1;
+            collectedErrors.push({
+              name: item.file.name,
+              reason,
+              isDuplicate: false,
+              retryItem: item,
+            });
+          }
+        } finally {
+          if (!uploadCancelledRef.current) {
+            done += 1;
+            syncQueueUi(item.file.name);
+            const now = Date.now();
+            if (
+              done - lastRefreshDone >= UPLOAD_REFRESH_EVERY &&
+              now - lastRefreshAt >= UPLOAD_REFRESH_MIN_MS
+            ) {
+              lastRefreshDone = done;
+              lastRefreshAt = now;
+              void queryClient.invalidateQueries({ queryKey: ["project-audio", activeProjectId] });
+            }
+          }
+        }
+      }
+    };
+
+    const concurrency = Math.min(UPLOAD_CONCURRENCY, total);
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    await queryClient.invalidateQueries({ queryKey: ["project-audio", activeProjectId] });
+
+    const cancelled = uploadCancelledRef.current;
+    const hasErrors = failed > 0 || duplicates > 0;
+    if (hasErrors || cancelled) {
+      setUploadQueue({
+        active: false,
+        paused: false,
+        cancelled,
+        done,
+        succeeded,
+        failed,
+        duplicates,
+        skippedUnsupported: skipped,
+        total,
+        currentName: "",
+        showErrors: failed > 0,
+        errors: [...collectedErrors],
+      });
+    } else {
+      setUploadQueue(null);
+    }
+
+    const folderSet = new Set(supported.map((s) => s.folderName).filter(Boolean));
+    const parts: string[] = [];
+    if (folderSet.size > 0) parts.push(`${folderSet.size} thư mục`);
+    if (duplicates > 0) parts.push(`${duplicates} trùng`);
+    if (failed > 0) parts.push(`${failed} lỗi`);
+    if (skipped > 0) parts.push(`bỏ qua ${skipped} file không hỗ trợ`);
+    const suffix = parts.length > 0 ? ` (${parts.join(", ")})` : "";
+    if (cancelled) {
+      notify("warning", `Đã hủy hàng đợi sau khi tải ${succeeded}/${total} file${suffix}.`);
+    } else if (failed > 0 && succeeded === 0) {
+      notify("error", `Tải lên thất bại ${failed}/${total} file${suffix}. Xem chi tiết ở khung Thêm file.`);
+    } else if (succeeded > 0) {
+      notify("success", `Đã tải ${succeeded}/${total} file${suffix}.`);
+    } else if (duplicates > 0) {
+      notify("info", `Tất cả ${duplicates} file đều đã tồn tại (trùng SHA-256).`);
+    }
+  };
+
+  const handleTogglePauseUpload = () => {
+    uploadPausedRef.current = !uploadPausedRef.current;
+    setUploadQueue((prev) =>
+      prev ? { ...prev, paused: uploadPausedRef.current } : prev,
+    );
+  };
+
+  const handleCancelUpload = () => {
+    uploadCancelledRef.current = true;
+    uploadPausedRef.current = false;
+    setUploadQueue((prev) =>
+      prev ? { ...prev, cancelled: true, paused: false } : prev,
+    );
+  };
+
+  const handleRetryFailedUploads = async () => {
+    if (!uploadQueue || uploadQueue.active) return;
+    const retryItems = uploadQueue.errors
+      .map((e) => e.retryItem)
+      .filter((x): x is DroppedMediaItem => Boolean(x));
+    if (retryItems.length === 0) return;
+    await uploadMediaBatch(retryItems);
+  };
+
+  const openGroupFolderModal = () => {
+    setModalSelectedIds(selectedAudioKeys.map(String));
+    setGroupTargetName("");
+    setModalIndexInput("");
+    setModalSearch("");
+    setModalPage(1);
+    setGroupModalOpen(true);
+  };
+
+  const applyModalIndexSelection = () => {
+    const indices = parseIndexSelection(modalIndexInput, orderedVisibleFiles.length);
+    if (indices.length === 0) {
+      notify(
+        "warning",
+        `Nhập STT hợp lệ từ 1 đến ${orderedVisibleFiles.length} (ví dụ: 1-5, 8).`,
+      );
+      return;
+    }
+    const ids = indices.map((n) => orderedVisibleFiles[n - 1].id);
+    setModalSelectedIds(ids);
+    notify("info", `Đã chọn ${ids.length} file theo STT.`);
+  };
+
+  const toggleGroupSelection = (groupFiles: AudioFileDetail[], checked: boolean) => {
+    const ids = new Set(groupFiles.map((f) => f.id));
+    setSelectedAudioKeys((prev) => {
+      if (checked) {
+        const merged = new Set(prev.map(String));
+        ids.forEach((id) => merged.add(id));
+        return Array.from(merged);
+      }
+      return prev.filter((k) => !ids.has(String(k)));
+    });
   };
 
   const handleRerunStep = async (audioId: string, step: string) => {
@@ -622,6 +922,30 @@ export default function FilesAndAssignPage() {
       notify("success", `Đã xóa ${res.deleted_count} file đã chọn.`);
     },
     onError: (err: Error) => notify("error", `Lỗi xóa hàng loạt: ${err.message}`),
+  });
+
+  const retryFailedMutation = useMutation({
+    mutationFn: (audioIds?: string[]) =>
+      apiFetch<RetryFailedPipelineResponse>(
+        `/projects/${activeProjectId}/pipeline:retry-failed`,
+        {
+          method: "POST",
+          body: JSON.stringify({ audio_ids: audioIds ?? null }),
+        },
+      ),
+    onSuccess: async (res) => {
+      await queryClient.invalidateQueries({ queryKey: ["project-audio", activeProjectId] });
+      const skipMsg =
+        res.skipped_count > 0
+          ? ` (bỏ qua ${res.skipped_count} file đã có người sửa để bảo vệ nhãn)`
+          : "";
+      if (res.retried_count > 0) {
+        notify("success", `Đã xếp hàng chạy lại ${res.retried_count} file lỗi${skipMsg}.`);
+      } else {
+        notify("info", `Không có file lỗi nào được xếp hàng lại${skipMsg}.`);
+      }
+    },
+    onError: (err: Error) => notify("error", `Không thể chạy lại file lỗi: ${err.message}`),
   });
 
   const isRebalancingExisting =
@@ -689,14 +1013,14 @@ export default function FilesAndAssignPage() {
         />
       )}
 
-      {/* Collapsible Ingest Card */}
+      {/* Collapsible Unified Upload Card (Files & Folders) */}
       <Card
         size="small"
         style={{ borderColor: "var(--color-border)" }}
-        styles={{ body: { padding: ingestCollapsed ? "0 16px" : "8px 16px 12px" } }}
+        styles={{ body: { padding: ingestCollapsed ? "0 16px" : "12px 16px" } }}
         title="Thêm file"
         extra={
-          <Space size={10}>
+          <Space size={8} wrap>
             <Space size={6}>
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                 Consent:
@@ -710,6 +1034,13 @@ export default function FilesAndAssignPage() {
             </Space>
             <Button
               size="small"
+              icon={<BookOutlined />}
+              onClick={() => setInstructionOpen(true)}
+            >
+              Hướng dẫn Server / MinIO
+            </Button>
+            <Button
+              size="small"
               type="text"
               icon={ingestCollapsed ? <DownOutlined /> : <UpOutlined />}
               onClick={() => setIngestCollapsed((v) => !v)}
@@ -720,216 +1051,271 @@ export default function FilesAndAssignPage() {
         }
       >
         {!ingestCollapsed && (
-          <>
-            <Tabs
-              size="small"
-              style={{ marginTop: -4 }}
-              items={[
-                {
-                  key: "upload",
-                  label: (
-                    <span>
-                      <InboxOutlined aria-hidden="true" /> Tải file lên
-                    </span>
-                  ),
-                  children: (
-                    <Space direction="vertical" size={8} style={{ width: "100%" }}>
-                      <Upload.Dragger
-                        multiple
-                        showUploadList={false}
-                        accept={ACCEPTED_EXTENSIONS}
-                        customRequest={handleCustomUpload}
-                        disabled={audioQuery.isError}
-                        style={{ padding: "6px 12px" }}
-                      >
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            gap: 12,
-                            flexWrap: "wrap",
-                            padding: "4px 8px",
-                          }}
-                        >
-                          <InboxOutlined
-                            aria-hidden="true"
-                            style={{ fontSize: 22, color: "var(--color-primary)" }}
-                          />
-                          <div style={{ fontWeight: 600, fontSize: 13 }}>
-                            Kéo thả hoặc chọn file Audio / Video (WAV, MP3, M4A, MP4, MOV...)
-                          </div>
-                        </div>
-                      </Upload.Dragger>
-                      {uploadingFiles.length > 0 && (
-                        <Alert
-                          type="info"
-                          showIcon
-                          icon={<LoadingOutlined />}
-                          message={`Đang tải ${uploadingFiles.length} file: ${uploadingFiles.join(", ")}`}
-                        />
-                      )}
-                    </Space>
-                  ),
-                },
-                {
-                  key: "dropzone",
-                  label: (
-                    <span>
-                      <FolderOpenOutlined aria-hidden="true" /> Thư mục Server
-                    </span>
-                  ),
-                  children: (
-                    <Space wrap size={8}>
-                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                        <code className="mono">./data/incoming/{activeProjectId}/</code>
-                      </Typography.Text>
-                      <Input
-                        size="small"
-                        placeholder="Thư mục con (tùy chọn)"
-                        value={dropzoneSubdir}
-                        onChange={(e) => setDropzoneSubdir(e.target.value)}
-                        style={{ width: 200 }}
-                      />
-                      <Button
-                        size="small"
-                        icon={<EyeOutlined />}
-                        loading={dropzoneMutation.isPending}
-                        onClick={() => dropzoneMutation.mutate(true)}
-                      >
-                        Xem trước
-                      </Button>
-                      <Button
-                        size="small"
-                        type="primary"
-                        icon={<SyncOutlined />}
-                        loading={dropzoneMutation.isPending}
-                        onClick={() => dropzoneMutation.mutate(false)}
-                      >
-                        Quét thư mục
-                      </Button>
-                    </Space>
-                  ),
-                },
-                {
-                  key: "minio",
-                  label: (
-                    <span>
-                      <CloudServerOutlined aria-hidden="true" /> MinIO Bucket
-                    </span>
-                  ),
-                  children: (
-                    <Space wrap size={8}>
-                      <code
-                        className="mono"
-                        style={{
-                          padding: "2px 8px",
-                          fontSize: 11,
-                          background: "#F8FAFC",
-                          border: "1px solid var(--color-border)",
-                          borderRadius: 4,
-                        }}
-                      >
-                        mc mirror /data local/incoming/{activeProjectId}/
-                      </code>
-                      <Input
-                        size="small"
-                        placeholder="Prefix (tùy chọn)"
-                        value={minioPrefix}
-                        onChange={(e) => setMinioPrefix(e.target.value)}
-                        style={{ width: 180 }}
-                      />
-                      <Button
-                        size="small"
-                        icon={<EyeOutlined />}
-                        loading={minioMutation.isPending}
-                        onClick={() => minioMutation.mutate(true)}
-                      >
-                        Xem trước
-                      </Button>
-                      <Button
-                        size="small"
-                        type="primary"
-                        icon={<SyncOutlined />}
-                        loading={minioMutation.isPending}
-                        onClick={() => minioMutation.mutate(false)}
-                      >
-                        Đồng bộ MinIO
-                      </Button>
-                    </Space>
-                  ),
-                },
-              ]}
+          <Space direction="vertical" size={10} style={{ width: "100%" }}>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept={ACCEPTED_EXTENSIONS}
+              style={{ display: "none" }}
+              onChange={async (e) => {
+                const picked = e.target.files ? extractFilesFromInput(e.target.files) : [];
+                e.target.value = "";
+                await uploadMediaBatch(picked);
+              }}
+            />
+            <input
+              ref={folderInputRef}
+              type="file"
+              multiple
+              style={{ display: "none" }}
+              onChange={async (e) => {
+                const picked = e.target.files ? extractFilesFromInput(e.target.files) : [];
+                e.target.value = "";
+                await uploadMediaBatch(picked);
+              }}
             />
 
-            {previewResponse && (
-              <div
-                style={{
-                  marginTop: 10,
-                  paddingTop: 10,
-                  borderTop: "1px solid var(--color-border)",
-                }}
-              >
+            <div
+              className={isDragOver ? "upload-dropzone upload-dropzone--active" : "upload-dropzone"}
+              onDragOver={(e) => {
+                e.preventDefault();
+                if (!isDragOver) setIsDragOver(true);
+              }}
+              onDragLeave={(e) => {
+                e.preventDefault();
+                setIsDragOver(false);
+              }}
+              onDrop={async (e) => {
+                e.preventDefault();
+                setIsDragOver(false);
+                if (audioQuery.isError || Boolean(uploadQueue?.active)) return;
+                const dropped = await extractFilesFromDrop(e.dataTransfer);
+                await uploadMediaBatch(dropped);
+              }}
+            >
+              <InboxOutlined
+                aria-hidden="true"
+                style={{ fontSize: 28, color: "var(--color-primary)" }}
+              />
+              <div style={{ fontWeight: 600, fontSize: 13.5 }}>
+                Kéo thả file lẻ hoặc cả thư mục Audio / Video vào đây
+              </div>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                Hỗ trợ WAV, MP3, M4A, FLAC, OGG, OPUS, MP4, MOV, MKV, WEBM... · tự giữ tên thư mục gốc (1 cấp)
+              </Typography.Text>
+              <Space wrap size={8} style={{ marginTop: 4 }}>
+                <Button
+                  type="primary"
+                  icon={<UploadOutlined />}
+                  disabled={audioQuery.isError || Boolean(uploadQueue?.active)}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  Chọn file
+                </Button>
+                <Button
+                  icon={<FolderOpenOutlined />}
+                  disabled={audioQuery.isError || Boolean(uploadQueue?.active)}
+                  onClick={() => folderInputRef.current?.click()}
+                >
+                  Chọn thư mục
+                </Button>
+              </Space>
+            </div>
+
+            {uploadQueue && (() => {
+              const retryableCount = uploadQueue.errors.filter((e) => !e.isDuplicate && e.retryItem).length;
+              const shownErrors = uploadQueue.errors.slice(0, 50);
+              const overflowErrors = Math.max(0, uploadQueue.errors.length - shownErrors.length);
+              return (
                 <div
                   style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    flexWrap: "wrap",
-                    gap: 8,
-                    marginBottom: 6,
+                    padding: "10px 12px",
+                    background: uploadQueue.failed > 0 && !uploadQueue.active ? "#FEF2F2" : "#F0F9FF",
+                    border: `1px solid ${uploadQueue.failed > 0 && !uploadQueue.active ? "#FECACA" : "#BAE6FD"}`,
+                    borderRadius: "var(--radius-sm)",
                   }}
                 >
-                  <Space wrap size={4}>
-                    <Typography.Text strong style={{ fontSize: 12 }}>
-                      Kết quả quét ({previewResponse.source}):
-                    </Typography.Text>
-                    <Tag>Quét: {previewResponse.scanned}</Tag>
-                    <Tag color="success">Thêm: {previewResponse.queued}</Tag>
-                    <Tag color="warning">Trùng: {previewResponse.skipped_duplicate}</Tag>
-                    <Tag>Bỏ qua: {previewResponse.skipped_unsupported}</Tag>
-                  </Space>
-                  <Button size="small" type="link" onClick={() => setPreviewResponse(null)}>
-                    Ẩn
-                  </Button>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: 8,
+                      marginBottom: 6,
+                      fontSize: 12.5,
+                    }}
+                  >
+                    <Space size={8} wrap>
+                      {uploadQueue.active ? (
+                        <>
+                          {uploadQueue.paused ? (
+                            <PauseCircleOutlined style={{ color: "#D97706" }} />
+                          ) : (
+                            <LoadingOutlined style={{ color: "var(--color-primary)" }} />
+                          )}
+                          <span>
+                            {uploadQueue.paused ? "Đang tạm dừng" : "Đang tải"}{" "}
+                            <strong className="mono">{uploadQueue.done}/{uploadQueue.total}</strong>
+                            {uploadQueue.currentName ? (
+                              <>
+                                : <span className="mono">{uploadQueue.currentName}</span>
+                              </>
+                            ) : null}
+                          </span>
+                        </>
+                      ) : (
+                        <span>
+                          {uploadQueue.cancelled ? "Đã hủy hàng đợi:" : "Hoàn tất tải:"}{" "}
+                          <strong className="mono">{uploadQueue.succeeded}/{uploadQueue.total}</strong> thành công
+                          {uploadQueue.duplicates > 0 && (
+                            <span style={{ color: "#64748B" }}> · {uploadQueue.duplicates} trùng</span>
+                          )}
+                          {uploadQueue.failed > 0 && (
+                            <span style={{ color: "var(--color-destructive)" }}> · {uploadQueue.failed} lỗi</span>
+                          )}
+                          {uploadQueue.skippedUnsupported > 0 && (
+                            <span style={{ color: "#64748B" }}> · bỏ qua {uploadQueue.skippedUnsupported} không hỗ trợ</span>
+                          )}
+                        </span>
+                      )}
+                    </Space>
+
+                    <Space size={6} wrap>
+                      {uploadQueue.active ? (
+                        <>
+                          <Button
+                            size="small"
+                            icon={uploadQueue.paused ? <PlayCircleOutlined /> : <PauseCircleOutlined />}
+                            onClick={handleTogglePauseUpload}
+                          >
+                            {uploadQueue.paused ? "Tiếp tục" : "Tạm dừng"}
+                          </Button>
+                          <Button
+                            size="small"
+                            danger
+                            icon={<StopOutlined />}
+                            onClick={handleCancelUpload}
+                          >
+                            Hủy
+                          </Button>
+                        </>
+                      ) : (
+                        <>
+                          {retryableCount > 0 && (
+                            <Button
+                              size="small"
+                              type="primary"
+                              icon={<ReloadOutlined />}
+                              onClick={() => void handleRetryFailedUploads()}
+                            >
+                              Thử lại {retryableCount} file lỗi
+                            </Button>
+                          )}
+                          {uploadQueue.errors.length > 0 && (
+                            <Button
+                              size="small"
+                              onClick={() =>
+                                setUploadQueue((prev) =>
+                                  prev ? { ...prev, showErrors: !prev.showErrors } : prev,
+                                )
+                              }
+                            >
+                              {uploadQueue.showErrors
+                                ? "Ẩn chi tiết"
+                                : `Xem chi tiết (${uploadQueue.errors.length})`}
+                            </Button>
+                          )}
+                          <Button
+                            size="small"
+                            type="text"
+                            onClick={() => setUploadQueue(null)}
+                          >
+                            Đóng
+                          </Button>
+                        </>
+                      )}
+                    </Space>
+                  </div>
+
+                  {uploadQueue.active && (
+                    <Progress
+                      size="small"
+                      percent={Math.round((uploadQueue.done / Math.max(1, uploadQueue.total)) * 100)}
+                      status={uploadQueue.paused ? "normal" : "active"}
+                      strokeColor="var(--color-primary)"
+                      style={{ marginBottom: uploadQueue.total >= 300 ? 6 : 0 }}
+                    />
+                  )}
+
+                  {uploadQueue.active && uploadQueue.total >= 300 && (
+                    <Alert
+                      type="info"
+                      showIcon
+                      style={{ marginTop: 4, padding: "4px 10px", fontSize: 12 }}
+                      message={
+                        <span>
+                          Thư mục lớn (<strong className="mono">{uploadQueue.total}</strong> file): hàng đợi vẫn chạy ổn định (luồng {UPLOAD_CONCURRENCY}). Nếu file rất nặng, bạn có thể dùng{" "}
+                          <Button
+                            type="link"
+                            size="small"
+                            style={{ paddingInline: 2, height: "auto", fontSize: 12 }}
+                            onClick={() => setInstructionOpen(true)}
+                          >
+                            Hướng dẫn Server / MinIO
+                          </Button>
+                          .
+                        </span>
+                      }
+                    />
+                  )}
+
+                  {uploadQueue.showErrors && uploadQueue.errors.length > 0 && (
+                    <div
+                      style={{
+                        marginTop: 8,
+                        maxHeight: 180,
+                        overflowY: "auto",
+                        background: "#FFFFFF",
+                        border: "1px solid var(--color-border)",
+                        borderRadius: "var(--radius-sm)",
+                        padding: "6px 10px",
+                        fontSize: 12,
+                      }}
+                    >
+                      {shownErrors.map((err, idx) => (
+                        <div
+                          key={`${err.name}-${idx}`}
+                          style={{
+                            padding: "3px 0",
+                            borderBottom:
+                              idx < shownErrors.length - 1 ? "1px solid #F1F5F9" : "none",
+                            display: "flex",
+                            justifyContent: "space-between",
+                            gap: 12,
+                          }}
+                        >
+                          <span className="mono" style={{ fontWeight: 500, flexShrink: 0, maxWidth: "45%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {err.name}
+                          </span>
+                          <span style={{ color: err.isDuplicate ? "#64748B" : "var(--color-destructive)", textAlign: "right" }}>
+                            {err.isDuplicate ? "Trùng lặp: " : ""}
+                            {err.reason}
+                          </span>
+                        </div>
+                      ))}
+                      {overflowErrors > 0 && (
+                        <div style={{ paddingTop: 4, color: "var(--color-text-muted)" }}>
+                          … và {overflowErrors} mục khác.
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
-                {(previewResponse.items?.length ?? 0) > 0 && (
-                  <Table
-                    size="small"
-                    pagination={{ pageSize: 4 }}
-                    rowKey={(r) => `${r.source_key}-${r.action}`}
-                    dataSource={previewResponse.items}
-                    columns={[
-                      {
-                        title: "Tên file",
-                        dataIndex: "name",
-                        key: "name",
-                        render: (v: string) => <span className="mono">{v}</span>,
-                      },
-                      {
-                        title: "Loại",
-                        dataIndex: "media_kind",
-                        key: "media_kind",
-                        width: 90,
-                        render: (v: string) => (
-                          <Tag color={v === "video" ? "purple" : v === "audio" ? "cyan" : "default"}>
-                            {v}
-                          </Tag>
-                        ),
-                      },
-                      {
-                        title: "Kết quả",
-                        dataIndex: "action",
-                        key: "action",
-                        width: 120,
-                        render: renderPreviewActionTag,
-                      },
-                      { title: "Chi tiết", dataIndex: "reason", key: "reason" },
-                    ]}
-                  />
-                )}
-              </div>
-            )}
-          </>
+              );
+            })()}
+          </Space>
         )}
       </Card>
 
@@ -937,8 +1323,7 @@ export default function FilesAndAssignPage() {
       <Card size="small" style={{ borderColor: "var(--color-border)" }}>
         <Space direction="vertical" size={12} style={{ width: "100%" }}>
           {/* Shared Annotator Selection & Assignment Bar */}
-          {activeTab !== "sync-log" && (
-            <div className="assign-bar">
+          <div className="assign-bar">
               <div
                 style={{
                   display: "flex",
@@ -1193,7 +1578,6 @@ export default function FilesAndAssignPage() {
                           .join(" · ")}`}
               </Typography.Text>
             </div>
-          )}
 
           <Tabs
             activeKey={activeTab}
@@ -1202,71 +1586,182 @@ export default function FilesAndAssignPage() {
               {
                 key: "by-file",
                 label: `Theo file (${allFiles.length} file · ${fileKpis.totalSegments}đ)`,
-                children: (
-                  <Space direction="vertical" size={12} style={{ width: "100%" }}>
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        flexWrap: "wrap",
-                        gap: 8,
-                        alignItems: "center",
-                      }}
-                    >
-                      <Space wrap size={8}>
-                        <Segmented
-                          value={statusFilter}
-                          onChange={(v) => setStatusFilter(v as typeof statusFilter)}
-                          options={[
-                            { label: `Tất cả (${allFiles.length})`, value: "all" },
-                            { label: `Đang chạy (${fileKpis.pendingFiles})`, value: "pending" },
-                            { label: `Chưa giao hết`, value: "unassigned" },
-                            { label: `Đã giao (${fileKpis.assignedFiles})`, value: "assigned" },
-                            { label: `Lỗi (${fileKpis.failedFiles})`, value: "failed" },
-                          ]}
-                        />
-                        <Input
-                          allowClear
-                          prefix={<SearchOutlined aria-hidden="true" />}
-                          placeholder="Tìm tên file..."
-                          aria-label="Tìm tên file"
-                          value={searchText}
-                          onChange={(e) => setSearchText(e.target.value)}
-                          style={{ width: 210 }}
-                        />
-                      </Space>
-                      {selectedAudioKeys.length > 0 && (
-                        <Popconfirm
-                          title={`Xóa ${selectedAudioKeys.length} file đã chọn?`}
-                          description="File gốc Drop-zone / MinIO được giữ nguyên."
-                          okText="Xóa"
-                          cancelText="Hủy"
-                          okButtonProps={{ danger: true, loading: batchDeleteMutation.isPending }}
-                          onConfirm={() =>
-                            batchDeleteMutation.mutate(selectedAudioKeys.map((k) => String(k)))
-                          }
+                children: (() => {
+                  const fileColumns = [
+                    {
+                      title: "STT",
+                      key: "stt",
+                      width: 52,
+                      render: (_: unknown, row: AudioFileDetail) => (
+                        <span
+                          className="mono"
+                          style={{ fontSize: 12, color: "var(--color-text-muted)", fontWeight: 600 }}
                         >
-                          <Button
-                            danger
-                            icon={<DeleteOutlined />}
-                            loading={batchDeleteMutation.isPending}
+                          {audioIndexMap.get(row.id) ?? "—"}
+                        </span>
+                      ),
+                    },
+                    {
+                      title: "File",
+                      key: "file",
+                      width: 215,
+                      render: (_: unknown, row: AudioFileDetail) => (
+                        <div style={{ minWidth: 165 }}>
+                          <div
+                            className="mono"
+                            style={{
+                              fontWeight: 600,
+                              fontSize: 13,
+                              wordBreak: "break-word",
+                            }}
                           >
-                            Xóa đã chọn ({selectedAudioKeys.length})
+                            {row.name}
+                          </div>
+                          <div
+                            style={{
+                              fontSize: 11.5,
+                              color: "var(--color-text-muted)",
+                              marginTop: 2,
+                            }}
+                          >
+                            {SOURCE_SHORT[row.source] ?? row.source} ·{" "}
+                            {row.media_kind === "video" ? "Video" : "Audio"}
+                            {row.duration_s ? ` · ${row.duration_s.toFixed(1)}s` : ""}
+                            {" · "}
+                            <strong className="mono" style={{ color: "var(--color-text)" }}>
+                              {row.segment_count ?? 0} đoạn
+                            </strong>
+                          </div>
+                        </div>
+                      ),
+                    },
+                    {
+                      title: "Tiến trình Pipeline",
+                      key: "jobs",
+                      width: 220,
+                      render: (_: unknown, row: AudioFileDetail) => (
+                        <div
+                          onClick={() => setDetailAudioId(row.id)}
+                          style={{ cursor: "pointer", display: "flex", flexWrap: "wrap", gap: 4 }}
+                        >
+                          {row.jobs.map((j) => renderCompactStepPill(j.step, j.state, j.error))}
+                        </div>
+                      ),
+                    },
+                    {
+                      title: "Phân công",
+                      key: "allocation",
+                      width: 245,
+                      render: (_: unknown, row: AudioFileDetail) => (
+                        <SegmentAllocationBar
+                          totalSegments={row.segment_count ?? 0}
+                          assignments={row.assignments ?? []}
+                          unassignedCount={row.unassigned_segment_count ?? 0}
+                          onInspect={
+                            (row.segment_count ?? 0) > 0
+                              ? () => toggleExpandAudio(row.id)
+                              : undefined
+                          }
+                        />
+                      ),
+                    },
+                    {
+                      title: "Thao tác",
+                      key: "actions",
+                      width: 155,
+                      align: "right" as const,
+                      fixed: "right" as const,
+                      render: (_: unknown, row: AudioFileDetail) => (
+                        <Space size={4} style={{ whiteSpace: "nowrap" }}>
+                          <Button
+                            size="small"
+                            icon={<EyeOutlined />}
+                            onClick={() => setDetailAudioId(row.id)}
+                          >
+                            Chi tiết
                           </Button>
-                        </Popconfirm>
-                      )}
-                    </div>
+                          {row.status !== "pending" && (
+                            <Button
+                              size="small"
+                              type="link"
+                              icon={<AudioOutlined />}
+                              style={{ paddingInline: 6 }}
+                              onClick={() => navigate(`/editor/${row.id}`)}
+                            >
+                              Gán nhãn
+                            </Button>
+                          )}
+                          <Popconfirm
+                            title={`Xóa file "${row.name}"?`}
+                            description="File gốc trong Drop-zone / MinIO incoming không bị xóa."
+                            okText="Xóa"
+                            cancelText="Hủy"
+                            okButtonProps={{ danger: true, loading: deletingId === row.id }}
+                            onConfirm={() => deleteAudioMutation.mutate(row.id)}
+                          >
+                            <Tooltip title="Xóa file">
+                              <Button
+                                size="small"
+                                danger
+                                type="text"
+                                icon={<DeleteOutlined />}
+                                loading={deletingId === row.id}
+                                aria-label={`Xóa file ${row.name}`}
+                              />
+                            </Tooltip>
+                          </Popconfirm>
+                        </Space>
+                      ),
+                    },
+                  ];
 
-                    <Table
+                  const selectedKeySet = new Set(selectedAudioKeys.map(String));
+
+                  const renderFileTable = (rows: AudioFileDetail[], paginate: boolean) => {
+                    const selectedInRows = rows.filter((r) => selectedKeySet.has(r.id)).length;
+                    const allInRowsChecked = rows.length > 0 && selectedInRows === rows.length;
+                    const someInRowsChecked = selectedInRows > 0 && !allInRowsChecked;
+                    return (
+                    <Table<AudioFileDetail>
                       size="middle"
                       loading={audioQuery.isLoading}
                       rowKey="id"
-                      dataSource={filteredFiles}
-                      scroll={{ x: 940 }}
+                      dataSource={rows}
+                      scroll={{ x: 880 }}
+                      pagination={
+                        paginate
+                          ? {
+                              pageSize: 15,
+                              showSizeChanger: true,
+                              pageSizeOptions: [15, 30, 50],
+                              showTotal: (t, range) => `${range[0]}–${range[1]} / ${t} file`,
+                            }
+                          : false
+                      }
                       rowSelection={{
                         type: "checkbox",
+                        preserveSelectedRowKeys: true,
                         selectedRowKeys: selectedAudioKeys,
-                        onChange: setSelectedAudioKeys,
+                        columnTitle: (
+                          <Tooltip title={`Chọn tất cả ${rows.length} file (mọi trang)`}>
+                            <Checkbox
+                              checked={allInRowsChecked}
+                              indeterminate={someInRowsChecked}
+                              aria-label="Chọn tất cả file trên mọi trang"
+                              onChange={(e) => toggleGroupSelection(rows, e.target.checked)}
+                            />
+                          </Tooltip>
+                        ),
+                        onSelect: (record, selected) => {
+                          setSelectedAudioKeys((prev) => {
+                            if (selected) {
+                              const set = new Set(prev.map(String));
+                              set.add(record.id);
+                              return Array.from(set);
+                            }
+                            return prev.filter((k) => String(k) !== record.id);
+                          });
+                        },
                       }}
                       expandable={{
                         expandedRowKeys: expandedAudioKeys,
@@ -1288,128 +1783,288 @@ export default function FilesAndAssignPage() {
                           />
                         ),
                       }}
-                      pagination={{ pageSize: 10 }}
                       locale={{
-                        emptyText:
-                          "Chưa có file nào khớp bộ lọc. Mở khung Nhập dữ liệu ở trên để thêm audio/video.",
+                        emptyText: "Chưa có file nào khớp bộ lọc. Kéo thả file hoặc thư mục ở khung Thêm file.",
                       }}
-                      columns={[
-                        {
-                          title: "File",
-                          key: "file",
-                          width: 230,
-                          render: (_, row) => (
-                            <div style={{ minWidth: 180 }}>
-                              <div
-                                className="mono"
-                                style={{
-                                  fontWeight: 600,
-                                  fontSize: 13,
-                                  wordBreak: "break-word",
-                                }}
-                              >
-                                {row.name}
-                              </div>
-                              <div
-                                style={{
-                                  fontSize: 11.5,
-                                  color: "var(--color-text-muted)",
-                                  marginTop: 2,
-                                }}
-                              >
-                                {SOURCE_SHORT[row.source] ?? row.source} ·{" "}
-                                {row.media_kind === "video" ? "Video" : "Audio"}
-                                {row.duration_s ? ` · ${row.duration_s.toFixed(1)}s` : ""}
-                                {" · "}
-                                <strong className="mono" style={{ color: "var(--color-text)" }}>
-                                  {row.segment_count ?? 0} đoạn
-                                </strong>
-                              </div>
-                            </div>
-                          ),
-                        },
-                        {
-                          title: "Tiến trình Pipeline",
-                          key: "jobs",
-                          width: 245,
-                          render: (_, row) => (
-                            <div
-                              onClick={() => setDetailAudioId(row.id)}
-                              style={{ cursor: "pointer", display: "flex", flexWrap: "wrap", gap: 4 }}
+                      columns={fileColumns}
+                    />
+                    );
+                  };
+
+                  return (
+                    <Space direction="vertical" size={12} style={{ width: "100%" }}>
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          flexWrap: "wrap",
+                          gap: 8,
+                          alignItems: "center",
+                        }}
+                      >
+                        <Space wrap size={8}>
+                          <Segmented
+                            value={statusFilter}
+                            onChange={(v) => setStatusFilter(v as typeof statusFilter)}
+                            options={[
+                              { label: `Tất cả (${allFiles.length})`, value: "all" },
+                              { label: `Đang chạy (${fileKpis.pendingFiles})`, value: "pending" },
+                              { label: "Chưa giao hết", value: "unassigned" },
+                              { label: `Đã giao (${fileKpis.assignedFiles})`, value: "assigned" },
+                              { label: `Lỗi (${fileKpis.failedFiles})`, value: "failed" },
+                            ]}
+                          />
+                          <Input
+                            allowClear
+                            prefix={<SearchOutlined aria-hidden="true" />}
+                            placeholder="Tìm tên file / thư mục..."
+                            aria-label="Tìm tên file hoặc thư mục"
+                            value={searchText}
+                            onChange={(e) => setSearchText(e.target.value)}
+                            style={{ width: 210 }}
+                          />
+                        </Space>
+
+                        <Space wrap size={6}>
+                          {fileKpis.failedFiles > 0 && (
+                            <Button
+                              size="small"
+                              danger
+                              icon={<ReloadOutlined />}
+                              loading={retryFailedMutation.isPending}
+                              onClick={() => retryFailedMutation.mutate(undefined)}
                             >
-                              {row.jobs.map((j) => renderCompactStepPill(j.step, j.state, j.error))}
-                            </div>
-                          ),
-                        },
-                        {
-                          title: "Phân công",
-                          key: "allocation",
-                          width: 295,
-                          render: (_, row) => (
-                            <SegmentAllocationBar
-                              totalSegments={row.segment_count ?? 0}
-                              assignments={row.assignments ?? []}
-                              unassignedCount={row.unassigned_segment_count ?? 0}
-                              onInspect={
-                                (row.segment_count ?? 0) > 0
-                                  ? () => toggleExpandAudio(row.id)
-                                  : undefined
+                              Chạy lại lỗi ({fileKpis.failedFiles})
+                            </Button>
+                          )}
+                          <Button
+                            size="small"
+                            icon={<FolderAddOutlined />}
+                            disabled={orderedVisibleFiles.length === 0}
+                            onClick={openGroupFolderModal}
+                          >
+                            Gộp thư mục
+                          </Button>
+                          <Button
+                            size="small"
+                            disabled={orderedVisibleFiles.length === 0}
+                            onClick={() => {
+                              const allSelected =
+                                orderedVisibleFiles.length > 0 &&
+                                orderedVisibleFiles.every((f) => selectedKeySet.has(f.id));
+                              if (allSelected) {
+                                setSelectedAudioKeys([]);
+                              } else {
+                                setSelectedAudioKeys(orderedVisibleFiles.map((f) => f.id));
                               }
-                            />
-                          ),
-                        },
-                        {
-                          title: "Thao tác",
-                          key: "actions",
-                          width: 170,
-                          align: "right",
-                          fixed: "right",
-                          render: (_, row) => (
-                            <Space size={4} style={{ whiteSpace: "nowrap" }}>
+                            }}
+                          >
+                            {orderedVisibleFiles.length > 0 &&
+                            orderedVisibleFiles.every((f) => selectedKeySet.has(f.id))
+                              ? `Bỏ chọn (${selectedAudioKeys.length})`
+                              : `Chọn tất cả (${orderedVisibleFiles.length})`}
+                          </Button>
+                          {selectedAudioKeys.length > 0 &&
+                            !orderedVisibleFiles.every((f) => selectedKeySet.has(f.id)) && (
                               <Button
                                 size="small"
-                                icon={<EyeOutlined />}
-                                onClick={() => setDetailAudioId(row.id)}
+                                type="link"
+                                style={{ paddingInline: 4 }}
+                                onClick={() => setSelectedAudioKeys([])}
                               >
-                                Chi tiết
+                                Bỏ chọn ({selectedAudioKeys.length})
                               </Button>
-                              {row.status !== "pending" && (
-                                <Button
-                                  size="small"
-                                  type="link"
-                                  icon={<AudioOutlined />}
-                                  style={{ paddingInline: 6 }}
-                                  onClick={() => navigate(`/editor/${row.id}`)}
-                                >
-                                  Gán nhãn
-                                </Button>
-                              )}
-                              <Popconfirm
-                                title={`Xóa file "${row.name}"?`}
-                                description="File gốc trong Drop-zone / MinIO incoming không bị xóa."
-                                okText="Xóa"
-                                cancelText="Hủy"
-                                okButtonProps={{ danger: true, loading: deletingId === row.id }}
-                                onConfirm={() => deleteAudioMutation.mutate(row.id)}
+                            )}
+                        </Space>
+                      </div>
+
+                      {selectedAudioKeys.length > 0 && (
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: 8,
+                            padding: "6px 12px",
+                            background: "#F8FAFC",
+                            border: "1px solid var(--color-border)",
+                            borderRadius: "var(--radius-sm)",
+                          }}
+                        >
+                          <Typography.Text style={{ fontSize: 12.5 }}>
+                            Đang chọn <strong className="mono">{selectedAudioKeys.length}</strong> file
+                          </Typography.Text>
+                          <Space wrap size={6}>
+                            <Button
+                              size="small"
+                              icon={<FolderAddOutlined />}
+                              onClick={openGroupFolderModal}
+                            >
+                              Gộp vào thư mục ({selectedAudioKeys.length})
+                            </Button>
+                            <Popconfirm
+                              title={`Xóa ${selectedAudioKeys.length} file đã chọn?`}
+                              description="File gốc Drop-zone / MinIO được giữ nguyên."
+                              okText="Xóa"
+                              cancelText="Hủy"
+                              okButtonProps={{
+                                danger: true,
+                                loading: batchDeleteMutation.isPending,
+                              }}
+                              onConfirm={() =>
+                                batchDeleteMutation.mutate(
+                                  selectedAudioKeys.map((k) => String(k)),
+                                )
+                              }
+                            >
+                              <Button
+                                size="small"
+                                danger
+                                icon={<DeleteOutlined />}
+                                loading={batchDeleteMutation.isPending}
                               >
-                                <Tooltip title="Xóa file">
-                                  <Button
-                                    size="small"
-                                    danger
-                                    type="text"
-                                    icon={<DeleteOutlined />}
-                                    loading={deletingId === row.id}
-                                    aria-label={`Xóa file ${row.name}`}
-                                  />
-                                </Tooltip>
-                              </Popconfirm>
-                            </Space>
-                          ),
-                        },
-                      ]}
-                    />
-                  </Space>
-                ),
+                                Xóa đã chọn ({selectedAudioKeys.length})
+                              </Button>
+                            </Popconfirm>
+                          </Space>
+                        </div>
+                      )}
+
+                      {!hasAnyFolder ? (
+                        renderFileTable(orderedVisibleFiles, true)
+                      ) : (
+                        <Space direction="vertical" size={10} style={{ width: "100%" }}>
+                          {folderGroups.map((group) => {
+                            const collapsed = Boolean(collapsedFolders[group.name]);
+                            const selectedInGroup = group.files.filter((f) =>
+                              selectedKeySet.has(f.id),
+                            ).length;
+                            const allChecked =
+                              group.files.length > 0 && selectedInGroup === group.files.length;
+                            const indeterminate = selectedInGroup > 0 && !allChecked;
+                            return (
+                              <div key={group.name} className="folder-group">
+                                <div
+                                  className={
+                                    collapsed
+                                      ? "folder-group-header folder-group-header--collapsed"
+                                      : "folder-group-header"
+                                  }
+                                >
+                                  <Space size={8} wrap>
+                                    <Checkbox
+                                      checked={allChecked}
+                                      indeterminate={indeterminate}
+                                      aria-label={`Chọn toàn bộ thư mục ${group.name}`}
+                                      onChange={(e) =>
+                                        toggleGroupSelection(group.files, e.target.checked)
+                                      }
+                                    />
+                                    <button
+                                      type="button"
+                                      className="folder-group-toggle"
+                                      onClick={() =>
+                                        setCollapsedFolders((prev) => ({
+                                          ...prev,
+                                          [group.name]: !prev[group.name],
+                                        }))
+                                      }
+                                    >
+                                      {collapsed ? <RightOutlined /> : <DownOutlined />}
+                                      <FolderOutlined style={{ color: "var(--color-primary)" }} />
+                                      <span>{group.name}</span>
+                                    </button>
+                                    <Tag style={{ marginInlineEnd: 0 }}>
+                                      <span className="mono">{group.files.length}</span> file ·{" "}
+                                      <span className="mono">{group.segmentCount}</span> đoạn
+                                    </Tag>
+                                  </Space>
+                                  <Space size={4}>
+                                    <Button
+                                      size="small"
+                                      icon={<EditOutlined />}
+                                      onClick={() => {
+                                        setRenameTargetFolder(group.name);
+                                        setRenameFolderName(group.name);
+                                      }}
+                                    >
+                                      Đổi tên
+                                    </Button>
+                                    <Popconfirm
+                                      title={`Gỡ nhóm "${group.name}"?`}
+                                      description="Các file bên trong được chuyển ra ngoài, không bị xóa."
+                                      okText="Gỡ nhóm"
+                                      cancelText="Hủy"
+                                      onConfirm={() =>
+                                        renameFolderMutation.mutate({
+                                          old_name: group.name,
+                                          new_name: null,
+                                        })
+                                      }
+                                    >
+                                      <Button size="small">Gỡ nhóm</Button>
+                                    </Popconfirm>
+                                  </Space>
+                                </div>
+                                {!collapsed && renderFileTable(group.files, true)}
+                              </div>
+                            );
+                          })}
+
+                          {ungroupedFiles.length > 0 && (() => {
+                            const collapsed = Boolean(collapsedFolders["__ungrouped__"]);
+                            const selectedInGroup = ungroupedFiles.filter((f) =>
+                              selectedKeySet.has(f.id),
+                            ).length;
+                            const allChecked = selectedInGroup === ungroupedFiles.length;
+                            const indeterminate = selectedInGroup > 0 && !allChecked;
+                            return (
+                              <div className="folder-group">
+                                <div
+                                  className={
+                                    collapsed
+                                      ? "folder-group-header folder-group-header--collapsed"
+                                      : "folder-group-header"
+                                  }
+                                >
+                                  <Space size={8} wrap>
+                                    <Checkbox
+                                      checked={allChecked}
+                                      indeterminate={indeterminate}
+                                      aria-label="Chọn toàn bộ file chưa phân nhóm"
+                                      onChange={(e) =>
+                                        toggleGroupSelection(ungroupedFiles, e.target.checked)
+                                      }
+                                    />
+                                    <button
+                                      type="button"
+                                      className="folder-group-toggle"
+                                      onClick={() =>
+                                        setCollapsedFolders((prev) => ({
+                                          ...prev,
+                                          __ungrouped__: !prev.__ungrouped__,
+                                        }))
+                                      }
+                                    >
+                                      {collapsed ? <RightOutlined /> : <DownOutlined />}
+                                      <FolderOpenOutlined style={{ color: "var(--color-text-muted)" }} />
+                                      <span>Chưa phân nhóm</span>
+                                    </button>
+                                    <Tag style={{ marginInlineEnd: 0 }}>
+                                      <span className="mono">{ungroupedFiles.length}</span> file
+                                    </Tag>
+                                  </Space>
+                                </div>
+                                {!collapsed && renderFileTable(ungroupedFiles, true)}
+                              </div>
+                            );
+                          })()}
+                        </Space>
+                      )}
+                    </Space>
+                  );
+                })(),
               },
               {
                 key: "pool",
@@ -1682,74 +2337,351 @@ export default function FilesAndAssignPage() {
                   </Space>
                 ),
               },
-              {
-                key: "sync-log",
-                label: `Lịch sử nhập (${syncLogs.length})`,
-                children: (
-                  <Table
-                    size="small"
-                    pagination={{ pageSize: 6 }}
-                    dataSource={syncLogs}
-                    locale={{
-                      emptyText: "Chưa có đợt quét Drop-zone hoặc MinIO nào trong phiên này.",
-                    }}
-                    columns={[
-                      {
-                        title: "Lúc (GMT+7)",
-                        dataIndex: "at",
-                        key: "at",
-                        width: 110,
-                        render: (v: string) => <span className="mono">{v}</span>,
-                      },
-                      {
-                        title: "Nguồn",
-                        key: "mode",
-                        width: 150,
-                        render: (_, row) => (
-                          <Space size={4}>
-                            <Tag color={row.mode === "dropzone" ? "geekblue" : "purple"}>
-                              {row.mode === "dropzone" ? "Drop-zone" : "MinIO"}
-                            </Tag>
-                            {row.dryRun && <Tag>Dry-run</Tag>}
-                          </Space>
-                        ),
-                      },
-                      {
-                        title: "Thống kê",
-                        key: "stats",
-                        render: (_, row) => (
-                          <span className="mono" style={{ fontSize: 12 }}>
-                            quét {row.response.scanned} · thêm {row.response.queued} · trùng{" "}
-                            {row.response.skipped_duplicate} · bỏ qua{" "}
-                            {row.response.skipped_unsupported}
-                          </span>
-                        ),
-                      },
-                      {
-                        title: "Xem lại",
-                        key: "inspect",
-                        width: 120,
-                        render: (_, row) => (
-                          <Button
-                            size="small"
-                            type="link"
-                            onClick={() => {
-                              setIngestCollapsed(false);
-                              setPreviewResponse(row.response);
-                            }}
-                          >
-                            Xem chi tiết
-                          </Button>
-                        ),
-                      },
-                    ]}
-                  />
-                ),
-              },
             ]}
           />
         </Space>
       </Card>
+
+      {/* Modal: Server / MinIO CLI Instructions */}
+      <Modal
+        title="Hướng dẫn đẩy dữ liệu từ Server / MinIO"
+        open={instructionOpen}
+        width={680}
+        onCancel={() => setInstructionOpen(false)}
+        footer={[
+          <Button key="close" type="primary" onClick={() => setInstructionOpen(false)}>
+            Đóng
+          </Button>,
+        ]}
+      >
+        <Space direction="vertical" size={12} style={{ width: "100%" }}>
+          <Typography.Text type="secondary">
+            Với dữ liệu dung lượng lớn (hàng chục GB), bạn đẩy thẳng lên Server hoặc MinIO rồi
+            chạy CLI sync để không chiếm RAM trình duyệt. File đặt trong{" "}
+            <code className="mono">&lt;TenThuMuc&gt;/</code> sẽ tự động được nhóm thành thư mục
+            1 cấp trong tab <strong>Theo file</strong>.
+          </Typography.Text>
+
+          <div>
+            <Typography.Text strong>1. Thư mục Server (Drop-zone)</Typography.Text>
+            <Typography.Paragraph
+              copyable
+              code
+              style={{ display: "block", marginTop: 4, whiteSpace: "pre-wrap" }}
+            >
+              {`rsync -avh ./ThuMucAudio/ /srv/voicelabel/incoming/${activeProjectId}/ThuMucAudio/`}
+            </Typography.Paragraph>
+            <Typography.Paragraph
+              copyable
+              code
+              style={{ display: "block", whiteSpace: "pre-wrap" }}
+            >
+              {`uv run python -m voice_api.cli.sync_ingest dropzone --project ${activeProjectId}`}
+            </Typography.Paragraph>
+          </div>
+
+          <Divider style={{ margin: "4px 0" }} />
+
+          <div>
+            <Typography.Text strong>2. MinIO Bucket (incoming/)</Typography.Text>
+            <Typography.Paragraph
+              copyable
+              code
+              style={{ display: "block", marginTop: 4, whiteSpace: "pre-wrap" }}
+            >
+              {`mc mirror ./ThuMucAudio/ local/incoming/${activeProjectId}/ThuMucAudio/`}
+            </Typography.Paragraph>
+            <Typography.Paragraph
+              copyable
+              code
+              style={{ display: "block", whiteSpace: "pre-wrap" }}
+            >
+              {`uv run python -m voice_api.cli.sync_ingest minio --project ${activeProjectId}`}
+            </Typography.Paragraph>
+          </div>
+
+          <Alert
+            type="info"
+            showIcon
+            message="Nếu đã bật Webhook MinIO (s3:ObjectCreated), hệ thống tự động xếp hàng xử lý ngay khi mc mirror hoàn tất — không cần chạy lệnh sync thủ công."
+          />
+        </Space>
+      </Modal>
+
+      {/* Modal: Group files into a folder (picker + STT range) */}
+      <Modal
+        title="Gộp thư mục"
+        open={groupModalOpen}
+        width={620}
+        onCancel={() => {
+          setGroupModalOpen(false);
+          setGroupTargetName("");
+          setModalSelectedIds([]);
+          setModalIndexInput("");
+          setModalSearch("");
+        }}
+        onOk={() => {
+          if (modalSelectedIds.length === 0) {
+            notify("warning", "Hãy chọn ít nhất 1 file hoặc nhập khoảng STT.");
+            return;
+          }
+          const cleaned = groupTargetName.trim();
+          setFolderMutation.mutate({
+            audio_ids: modalSelectedIds,
+            folder_name: cleaned || null,
+          });
+        }}
+        okText={`Gộp ${modalSelectedIds.length} file`}
+        okButtonProps={{ disabled: modalSelectedIds.length === 0 }}
+        cancelText="Hủy"
+        confirmLoading={setFolderMutation.isPending}
+      >
+        <Space direction="vertical" size={12} style={{ width: "100%" }}>
+          <div>
+            <Typography.Text strong style={{ fontSize: 12.5, display: "block", marginBottom: 4 }}>
+              Tên thư mục
+            </Typography.Text>
+            <AutoComplete
+              style={{ width: "100%" }}
+              placeholder="Chọn thư mục có sẵn hoặc nhập tên mới (để trống để gỡ khỏi thư mục)"
+              value={groupTargetName}
+              onChange={setGroupTargetName}
+              options={existingFolderNames.map((name) => ({ value: name, label: name }))}
+              filterOption={(input, option) =>
+                (option?.value ?? "").toLowerCase().includes(input.toLowerCase())
+              }
+            />
+          </div>
+
+          <div>
+            <Typography.Text strong style={{ fontSize: 12.5, display: "block", marginBottom: 4 }}>
+              Chọn nhanh theo khoảng STT (1–{orderedVisibleFiles.length})
+            </Typography.Text>
+            <Space.Compact style={{ width: "100%" }}>
+              <Input
+                aria-label="Nhập khoảng STT muốn gộp"
+                placeholder="Ví dụ: 1-5, 8, 12-15"
+                value={modalIndexInput}
+                onChange={(e) => setModalIndexInput(e.target.value)}
+                onPressEnter={applyModalIndexSelection}
+              />
+              <Button onClick={applyModalIndexSelection}>Chọn theo STT</Button>
+            </Space.Compact>
+          </div>
+
+          <div>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: 6,
+                marginBottom: 6,
+              }}
+            >
+              <Space size={6} wrap>
+                <Input
+                  size="small"
+                  allowClear
+                  prefix={<SearchOutlined aria-hidden="true" />}
+                  placeholder="Tìm tên file..."
+                  value={modalSearch}
+                  onChange={(e) => {
+                    setModalSearch(e.target.value);
+                    setModalPage(1);
+                  }}
+                  style={{ width: 200 }}
+                />
+                <Button
+                  size="small"
+                  type="link"
+                  style={{ paddingInline: 4 }}
+                  onClick={() =>
+                    setModalSelectedIds(orderedVisibleFiles.map((f) => f.id))
+                  }
+                >
+                  Chọn tất cả ({orderedVisibleFiles.length})
+                </Button>
+                {modalSelectedIds.length > 0 && (
+                  <Button
+                    size="small"
+                    type="link"
+                    style={{ paddingInline: 4 }}
+                    onClick={() => setModalSelectedIds([])}
+                  >
+                    Bỏ chọn
+                  </Button>
+                )}
+              </Space>
+              <Tag color={modalSelectedIds.length > 0 ? "cyan" : "default"} style={{ marginInlineEnd: 0 }}>
+                Đã chọn <span className="mono">{modalSelectedIds.length}</span>/
+                <span className="mono">{orderedVisibleFiles.length}</span> file
+              </Tag>
+            </div>
+
+            {(() => {
+              const mq = modalSearch.trim().toLowerCase();
+              const list = orderedVisibleFiles.filter(
+                (f) =>
+                  !mq ||
+                  f.name.toLowerCase().includes(mq) ||
+                  (f.folder_name ?? "").toLowerCase().includes(mq),
+              );
+              const totalPages = Math.max(1, Math.ceil(list.length / MODAL_PAGE_SIZE));
+              const safePage = Math.min(modalPage, totalPages);
+              const pageItems = list.slice(
+                (safePage - 1) * MODAL_PAGE_SIZE,
+                safePage * MODAL_PAGE_SIZE,
+              );
+              const modalSet = new Set(modalSelectedIds);
+
+              return (
+                <>
+                  <div
+                    style={{
+                      maxHeight: 280,
+                      overflowY: "auto",
+                      border: "1px solid var(--color-border)",
+                      borderRadius: "var(--radius-sm)",
+                      background: "#FFFFFF",
+                    }}
+                  >
+                    {list.length === 0 ? (
+                      <div style={{ padding: 16, textAlign: "center", color: "var(--color-text-muted)", fontSize: 12.5 }}>
+                        Không có file nào khớp tìm kiếm.
+                      </div>
+                    ) : (
+                      pageItems.map((f) => {
+                        const checked = modalSet.has(f.id);
+                        const stt = audioIndexMap.get(f.id) ?? 0;
+                        return (
+                          <div
+                            key={f.id}
+                            onClick={() => {
+                              setModalSelectedIds((prev) =>
+                                prev.includes(f.id)
+                                  ? prev.filter((id) => id !== f.id)
+                                  : [...prev, f.id],
+                              );
+                            }}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 8,
+                              padding: "7px 10px",
+                              borderBottom: "1px solid var(--color-border)",
+                              cursor: "pointer",
+                              background: checked ? "#F0F9FF" : "transparent",
+                            }}
+                          >
+                            <Space size={8} style={{ minWidth: 0 }}>
+                              <Checkbox checked={checked} />
+                              <span
+                                className="mono"
+                                style={{
+                                  fontSize: 12,
+                                  color: "var(--color-text-muted)",
+                                  minWidth: 26,
+                                }}
+                              >
+                                #{stt}
+                              </span>
+                              <span
+                                className="mono"
+                                style={{
+                                  fontSize: 12.5,
+                                  fontWeight: 500,
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                  maxWidth: 320,
+                                }}
+                              >
+                                {f.name}
+                              </span>
+                            </Space>
+                            <Space size={4}>
+                              {f.folder_name && (
+                                <Tag style={{ marginInlineEnd: 0, fontSize: 11 }}>
+                                  {f.folder_name}
+                                </Tag>
+                              )}
+                              <span
+                                className="mono"
+                                style={{ fontSize: 11.5, color: "var(--color-text-muted)", whiteSpace: "nowrap" }}
+                              >
+                                {f.segment_count ?? 0}đ
+                              </span>
+                            </Space>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                  {list.length > MODAL_PAGE_SIZE && (
+                    <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
+                      <Pagination
+                        size="small"
+                        current={safePage}
+                        pageSize={MODAL_PAGE_SIZE}
+                        total={list.length}
+                        showSizeChanger={false}
+                        showTotal={(t, range) => `${range[0]}–${range[1]} / ${t} file`}
+                        onChange={(p) => setModalPage(p)}
+                      />
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </div>
+        </Space>
+      </Modal>
+
+      {/* Modal: Rename folder */}
+      <Modal
+        title={renameTargetFolder ? `Đổi tên thư mục "${renameTargetFolder}"` : "Đổi tên thư mục"}
+        open={Boolean(renameTargetFolder)}
+        onCancel={() => {
+          setRenameTargetFolder(null);
+          setRenameFolderName("");
+        }}
+        onOk={() => {
+          if (!renameTargetFolder) return;
+          const cleaned = renameFolderName.trim();
+          if (!cleaned) {
+            notify("error", "Tên thư mục không được để trống (hoặc dùng nút Gỡ nhóm).");
+            return;
+          }
+          renameFolderMutation.mutate({
+            old_name: renameTargetFolder,
+            new_name: cleaned,
+          });
+        }}
+        okText="Đổi tên"
+        cancelText="Hủy"
+        confirmLoading={renameFolderMutation.isPending}
+      >
+        <Input
+          aria-label="Tên thư mục mới"
+          placeholder="Nhập tên thư mục mới..."
+          value={renameFolderName}
+          onChange={(e) => setRenameFolderName(e.target.value)}
+          onPressEnter={() => {
+            if (!renameTargetFolder) return;
+            const cleaned = renameFolderName.trim();
+            if (cleaned) {
+              renameFolderMutation.mutate({
+                old_name: renameTargetFolder,
+                new_name: cleaned,
+              });
+            }
+          }}
+          autoFocus
+        />
+      </Modal>
 
       <AudioDetailDrawer
         audio={detailAudio}

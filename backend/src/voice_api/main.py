@@ -20,12 +20,22 @@ from voice_api.api.routers.stubs import (
 from voice_api.api.routers.workspace import router as workspace_router
 from voice_api.core.config import get_settings
 from voice_api.db.session import init_db_for_runtime
+from voice_api.services.pipeline_runner import (
+    recover_stale_pipeline_jobs,
+    start_pipeline_dispatcher,
+    stop_pipeline_dispatcher,
+)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     init_db_for_runtime()
-    yield
+    recover_stale_pipeline_jobs()
+    start_pipeline_dispatcher()
+    try:
+        yield
+    finally:
+        stop_pipeline_dispatcher()
 
 
 def create_app() -> FastAPI:

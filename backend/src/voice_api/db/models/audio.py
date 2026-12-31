@@ -30,6 +30,7 @@ class AudioFile(Base):
         String(64), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
+    folder_name: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     uri_original: Mapped[str] = mapped_column(String(512), nullable=False)
     uri_16k: Mapped[list[str]] = mapped_column(JsonType, nullable=False, default=list)
     uri_peaks: Mapped[str | None] = mapped_column(String(512), nullable=True)

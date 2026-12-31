@@ -12,13 +12,14 @@ import logging
 import shutil
 import struct
 import subprocess
+import threading
 import wave
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session, sessionmaker
 from vn_voice_shared.contracts import (
     VadParams,
@@ -50,12 +51,298 @@ PIPELINE_STEPS: tuple[str, ...] = (
     "classify",
 )
 
-# Bounded worker pool so uploading many files never spawns unbounded threads/ffmpeg processes.
-_PIPELINE_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="voice-pipe")
+_PEAK_CHUNK_FRAMES = 65536
 
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def _resolved_future() -> Future[None]:
+    fut: Future[None] = Future()
+    fut.set_result(None)
+    return fut
+
+
+class PipelineDispatcher:
+    """Thread-safe DB-backed bounded queue dispatcher with crash recovery."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._executor: ThreadPoolExecutor | None = None
+        self._workers: int = 0
+        self._in_flight: dict[str, Future[None]] = {}
+        self._stop_event = threading.Event()
+        self._wake_event = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _ensure_executor(self, workers: int) -> ThreadPoolExecutor:
+        target = max(1, workers)
+        with self._lock:
+            if self._executor is None or self._workers != target:
+                self._executor = ThreadPoolExecutor(
+                    max_workers=target,
+                    thread_name_prefix="voice-pipe",
+                )
+                self._workers = target
+            return self._executor
+
+    def _max_in_flight(self, workers: int) -> int:
+        return max(4, max(1, workers) * 4)
+
+    def wake(self) -> None:
+        self._wake_event.set()
+
+    def recover_stale_jobs(
+        self,
+        session_factory: sessionmaker[Session] | None = None,
+    ) -> int:
+        """Reset jobs left in `running` after crash/restart back to `queued`."""
+        from voice_api.db import session as db_session
+
+        sf = session_factory or db_session.SessionLocal
+        recovered = 0
+        with sf() as db:
+            stale_jobs = (
+                db.execute(select(Job).where(Job.state == "running")).scalars().all()
+            )
+            if not stale_jobs:
+                return 0
+            affected_audio_ids: set[str] = set()
+            for job in stale_jobs:
+                job.state = "queued"
+                job.started_at = None
+                job.error = None
+                affected_audio_ids.add(job.audio_id)
+                recovered += 1
+            if affected_audio_ids:
+                audio_ids = list(affected_audio_ids)
+                for i in range(0, len(audio_ids), 400):
+                    chunk = audio_ids[i : i + 400]
+                    db.execute(
+                        update(AudioFile)
+                        .where(
+                            AudioFile.id.in_(chunk),
+                            AudioFile.status.notin_(("done", "todo")),
+                        )
+                        .values(status="pending")
+                    )
+            db.commit()
+        if recovered:
+            logger.info("Recovered %d stale running pipeline jobs back to queued.", recovered)
+        return recovered
+
+    def _track_future(self, audio_id: str, fut: Future[None]) -> None:
+        with self._lock:
+            self._in_flight[audio_id] = fut
+
+        def _on_done(_f: Future[None]) -> None:
+            with self._lock:
+                if self._in_flight.get(audio_id) is _f:
+                    self._in_flight.pop(audio_id, None)
+            self._wake_event.set()
+
+        fut.add_done_callback(_on_done)
+
+    def submit(
+        self,
+        audio_id: str,
+        start_from_step: str = "normalize",
+        *,
+        settings: Settings | None = None,
+        storage: MinioStorageService | None = None,
+        session_factory: sessionmaker[Session] | None = None,
+        vad_adapter: SileroVadAdapter | None = None,
+        asr_adapter: ThinklabsSttAdapter | None = None,
+    ) -> Future[None]:
+        cfg = settings or get_settings()
+        executor = self._ensure_executor(cfg.pipeline_workers)
+        is_test_override = (
+            session_factory is not None
+            or vad_adapter is not None
+            or asr_adapter is not None
+        )
+        if is_test_override:
+            return executor.submit(
+                run_audio_pipeline_background,
+                audio_id,
+                start_from_step,
+                session_factory=session_factory,
+                settings=cfg,
+                storage=storage,
+                vad_adapter=vad_adapter,
+                asr_adapter=asr_adapter,
+            )
+
+        max_in_flight = self._max_in_flight(cfg.pipeline_workers)
+        with self._lock:
+            existing = self._in_flight.get(audio_id)
+            if existing is not None and not existing.done():
+                return existing
+            if len(self._in_flight) >= max_in_flight:
+                self._wake_event.set()
+                return _resolved_future()
+
+        fut = executor.submit(
+            run_audio_pipeline_background,
+            audio_id,
+            start_from_step,
+            session_factory=session_factory,
+            settings=cfg,
+            storage=storage,
+            vad_adapter=vad_adapter,
+            asr_adapter=asr_adapter,
+        )
+        self._track_future(audio_id, fut)
+        return fut
+
+    def dispatch_pending_once(
+        self,
+        session_factory: sessionmaker[Session] | None = None,
+        settings: Settings | None = None,
+        storage: MinioStorageService | None = None,
+    ) -> int:
+        """Scan DB for FIFO pending AudioFiles and fill bounded in-flight slots."""
+        from voice_api.db import session as db_session
+
+        sf = session_factory or db_session.SessionLocal
+        cfg = settings or get_settings()
+        max_in_flight = self._max_in_flight(cfg.pipeline_workers)
+
+        with self._lock:
+            # Clean up any completed futures just in case callback raced
+            done_ids = [aid for aid, f in self._in_flight.items() if f.done()]
+            for aid in done_ids:
+                self._in_flight.pop(aid, None)
+            slots = max(0, max_in_flight - len(self._in_flight))
+            busy_ids = set(self._in_flight.keys())
+
+        if slots == 0:
+            return 0
+
+        to_dispatch: list[tuple[str, str]] = []
+        with sf() as db:
+            candidates = (
+                db.execute(
+                    select(AudioFile.id)
+                    .where(AudioFile.status == "pending")
+                    .order_by(AudioFile.created_at.asc(), AudioFile.id.asc())
+                    .limit(slots * 2 + len(busy_ids))
+                )
+                .scalars()
+                .all()
+            )
+            candidate_ids = [aid for aid in candidates if aid not in busy_ids][:slots]
+            if not candidate_ids:
+                return 0
+
+            jobs_by_audio: dict[str, dict[str, Job]] = {aid: {} for aid in candidate_ids}
+            job_rows = (
+                db.execute(select(Job).where(Job.audio_id.in_(candidate_ids))).scalars().all()
+            )
+            for job in job_rows:
+                jobs_by_audio.setdefault(job.audio_id, {})[job.step] = job
+
+            reconciled = False
+            for aid in candidate_ids:
+                jmap = jobs_by_audio.get(aid, {})
+                if not jmap:
+                    to_dispatch.append((aid, "normalize"))
+                    continue
+                if any(j.state == "running" for j in jmap.values()):
+                    continue
+                first_queued: str | None = None
+                for step in PIPELINE_STEPS:
+                    job = jmap.get(step)
+                    if job is None or job.state == "queued":
+                        first_queued = step
+                        break
+                if first_queued is not None:
+                    to_dispatch.append((aid, first_queued))
+                else:
+                    audio = db.get(AudioFile, aid)
+                    if audio is not None and audio.status == "pending":
+                        has_failed = any(j.state == "failed" for j in jmap.values())
+                        audio.status = "failed" if has_failed else "todo"
+                        reconciled = True
+            if reconciled:
+                db.commit()
+
+        dispatched = 0
+        executor = self._ensure_executor(cfg.pipeline_workers)
+        for aid, start_step in to_dispatch:
+            with self._lock:
+                if aid in self._in_flight and not self._in_flight[aid].done():
+                    continue
+                if len(self._in_flight) >= max_in_flight:
+                    break
+            fut = executor.submit(
+                run_audio_pipeline_background,
+                aid,
+                start_step,
+                session_factory=sf,
+                settings=cfg,
+                storage=storage,
+            )
+            self._track_future(aid, fut)
+            dispatched += 1
+        return dispatched
+
+    def _run_loop(self) -> None:
+        from voice_api.services.storage import get_storage_service
+
+        while not self._stop_event.is_set():
+            cfg = get_settings()
+            poll_s = max(0.25, float(cfg.pipeline_dispatcher_poll_seconds))
+            try:
+                storage = get_storage_service()
+                self.dispatch_pending_once(settings=cfg, storage=storage)
+            except Exception:
+                logger.exception("Pipeline dispatcher iteration failed.")
+            self._wake_event.wait(timeout=poll_s)
+            self._wake_event.clear()
+
+    def start(self) -> None:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop_event.clear()
+            self._wake_event.clear()
+            t = threading.Thread(
+                target=self._run_loop,
+                name="voice-pipe-dispatcher",
+                daemon=True,
+            )
+            self._thread = t
+            t.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        self._wake_event.set()
+        with self._lock:
+            t = self._thread
+            self._thread = None
+        if t is not None and t.is_alive():
+            t.join(timeout=2.0)
+
+
+_DISPATCHER = PipelineDispatcher()
+
+
+def start_pipeline_dispatcher() -> None:
+    _DISPATCHER.start()
+
+
+def stop_pipeline_dispatcher() -> None:
+    _DISPATCHER.stop()
+
+
+def wake_pipeline_dispatcher() -> None:
+    _DISPATCHER.wake()
+
+
+def recover_stale_pipeline_jobs(session_factory: sessionmaker[Session] | None = None) -> int:
+    return _DISPATCHER.recover_stale_jobs(session_factory=session_factory)
 
 
 def submit_pipeline_job(
@@ -68,14 +355,13 @@ def submit_pipeline_job(
     vad_adapter: SileroVadAdapter | None = None,
     asr_adapter: ThinklabsSttAdapter | None = None,
 ) -> Future[None]:
-    """Submit a pipeline run to the bounded background executor and return immediately."""
-    return _PIPELINE_EXECUTOR.submit(
-        run_audio_pipeline_background,
+    """Submit a pipeline run to the bounded DB-backed dispatcher and return immediately."""
+    return _DISPATCHER.submit(
         audio_id,
         start_from_step,
-        session_factory=session_factory,
         settings=settings,
         storage=storage,
+        session_factory=session_factory,
         vad_adapter=vad_adapter,
         asr_adapter=asr_adapter,
     )
@@ -99,33 +385,38 @@ def ensure_six_jobs(db: Session, audio_id: str) -> list[Job]:
 
 
 def compute_wav_peaks(wav_path: Path, num_bars: int = 120) -> list[float]:
-    """Compute normalized peak amplitudes (0.0..1.0) from a PCM16 WAV using stdlib."""
+    """Compute normalized peak amplitudes (0.0..1.0) from a PCM16 WAV in bounded chunks."""
     with wave.open(str(wav_path), "rb") as wf:
         sample_width = wf.getsampwidth()
-        n_channels = wf.getnchannels()
         n_frames = wf.getnframes()
         if n_frames == 0 or sample_width != 2:
             return [0.0] * min(num_bars, max(1, n_frames))
 
-        raw = wf.readframes(n_frames)
-        total_samples = len(raw) // 2
-        if total_samples == 0:
-            return [0.0]
-
-        stride = max(1, n_frames // num_bars)
+        target_bars = max(1, min(num_bars, n_frames))
+        stride = max(1, n_frames // target_bars)
         peaks: list[float] = []
-        for frame_start in range(0, n_frames, stride):
-            sample_start = frame_start * n_channels
-            sample_end = min(total_samples, (frame_start + stride) * n_channels)
-            byte_slice = raw[sample_start * 2 : sample_end * 2]
-            if not byte_slice:
-                continue
-            count = len(byte_slice) // 2
-            values = struct.unpack(f"<{count}h", byte_slice)
-            max_amp = max(abs(v) for v in values)
+        frames_read = 0
+
+        while frames_read < n_frames and len(peaks) < target_bars:
+            bar_frames = min(stride, n_frames - frames_read)
+            remaining = bar_frames
+            max_amp = 0
+            while remaining > 0:
+                to_read = min(remaining, _PEAK_CHUNK_FRAMES)
+                raw = wf.readframes(to_read)
+                if not raw:
+                    break
+                even_len = (len(raw) // 2) * 2
+                if even_len:
+                    count = even_len // 2
+                    values = struct.unpack(f"<{count}h", raw[:even_len])
+                    chunk_max = max(abs(v) for v in values)
+                    if chunk_max > max_amp:
+                        max_amp = chunk_max
+                remaining -= to_read
             peaks.append(round(min(1.0, max_amp / 32768.0), 4))
-            if len(peaks) >= num_bars:
-                break
+            frames_read += bar_frames
+
         return peaks or [0.0]
 
 

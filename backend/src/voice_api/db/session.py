@@ -46,25 +46,29 @@ def get_active_db_backend() -> str:
 
 
 def _ensure_dev_schema_columns(eng: Engine) -> None:
-    """Safely backfill newly added columns on existing local SQLite dev DBs."""
-    if eng.dialect.name != "sqlite":
-        return
+    """Safely backfill newly added columns on existing DBs (SQLite dev & PostgreSQL)."""
     inspector = inspect(eng)
     table_names = set(inspector.get_table_names())
     alter_statements: list[str] = []
 
     if "audio_files" in table_names:
         af_cols = {c["name"] for c in inspector.get_columns("audio_files")}
-        if "language" not in af_cols:
+        if "folder_name" not in af_cols:
             alter_statements.append(
-                "ALTER TABLE audio_files ADD COLUMN language VARCHAR(16) NOT NULL DEFAULT 'vi'"
+                "ALTER TABLE audio_files ADD COLUMN folder_name VARCHAR(255)"
             )
-        if "domain" not in af_cols:
-            alter_statements.append(
-                "ALTER TABLE audio_files ADD COLUMN domain VARCHAR(64) NOT NULL DEFAULT 'general'"
-            )
+        if eng.dialect.name == "sqlite":
+            if "language" not in af_cols:
+                alter_statements.append(
+                    "ALTER TABLE audio_files ADD COLUMN language VARCHAR(16) NOT NULL DEFAULT 'vi'"
+                )
+            if "domain" not in af_cols:
+                alter_statements.append(
+                    "ALTER TABLE audio_files ADD COLUMN domain VARCHAR(64)"
+                    " NOT NULL DEFAULT 'general'"
+                )
 
-    if "segments" in table_names:
+    if eng.dialect.name == "sqlite" and "segments" in table_names:
         seg_cols = {c["name"] for c in inspector.get_columns("segments")}
         if "audio_metrics" not in seg_cols:
             alter_statements.append(
