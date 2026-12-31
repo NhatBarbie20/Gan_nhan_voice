@@ -32,16 +32,12 @@ import {
   Typography,
 } from "antd";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 
 import { apiFetch } from "../api/client";
 import type { components } from "../api/schema";
 import { PageSkeleton } from "../components/PageSkeleton";
-import {
-  ERROR_TYPE_OPTIONS,
-  SEGMENT_TAG_OPTIONS,
-  SPEAKER_ROLE_OPTIONS,
-} from "../constants/labeling";
+import { ERROR_TYPE_OPTIONS } from "../constants/labeling";
 import { useRolePreview } from "../context/RolePreviewContext";
 import { formatDateTimeVN, formatTimeVN } from "../utils/datetime";
 import { diffTranscriptWords } from "../utils/wordDiff";
@@ -127,6 +123,14 @@ function getFileTargetCount(f: AudioFileDetail): number {
   return f.assigned_segment_count ?? f.segment_count ?? 0;
 }
 
+function toLowerVi(text?: string | null): string {
+  return (text ?? "").toLocaleLowerCase("vi");
+}
+
+function normalizeCompareText(text?: string | null): string {
+  return (text ?? "").trim().replace(/\s+/g, " ").toLocaleLowerCase("vi");
+}
+
 function isFileSubmittedComplete(f: AudioFileDetail): boolean {
   const target = getFileTargetCount(f);
   return (
@@ -147,7 +151,6 @@ export default function EditorPage() {
   const [folderFilter, setFolderFilter] = useState<string>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draftText, setDraftText] = useState("");
-  const [draftNote, setDraftNote] = useState("");
   const [draftErrorTypes, setDraftErrorTypes] = useState<string[]>([]);
   const [speed, setSpeed] = useState(1.0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -286,16 +289,14 @@ export default function EditorPage() {
   );
   const current = segments[currentIdx] ?? null;
 
-  // Sync draft editor fields whenever active segment changes
+  // Sync draft editor fields whenever active segment changes (display lowercase)
   useEffect(() => {
     if (!current) {
       setDraftText("");
-      setDraftNote("");
       setDraftErrorTypes([]);
       return;
     }
-    setDraftText(current.current_text ?? current.asr_text ?? "");
-    setDraftNote(current.note ?? "");
+    setDraftText(toLowerVi(current.current_text ?? current.asr_text ?? ""));
     setDraftErrorTypes(current.error_types ?? []);
   }, [current?.id, current?.version]);
 
@@ -464,8 +465,15 @@ export default function EditorPage() {
       });
   }, [current, mediaQuery.data?.audio_url, speed, notify]);
 
+  const hasTextEdited = useMemo(
+    () =>
+      Boolean(current) &&
+      normalizeCompareText(draftText) !== normalizeCompareText(current?.asr_text),
+    [current, draftText],
+  );
+
   const liveDiff = useMemo(
-    () => diffTranscriptWords(current?.asr_text ?? "", draftText),
+    () => diffTranscriptWords(toLowerVi(current?.asr_text), toLowerVi(draftText)),
     [current?.asr_text, draftText],
   );
 
@@ -490,7 +498,7 @@ export default function EditorPage() {
         method: "POST",
         body: JSON.stringify({
           verdict: vars.verdict,
-          text: vars.text,
+          text: vars.text.trim().toLocaleUpperCase("vi"),
           error_types: vars.errorTypes,
           version: vars.seg.version,
           auto_submit: true,
@@ -520,7 +528,7 @@ export default function EditorPage() {
       apiFetch<SegmentItem>(`/segments/${vars.seg.id}/transcript`, {
         method: "PUT",
         body: JSON.stringify({
-          text: vars.text,
+          text: vars.text.trim().toLocaleUpperCase("vi"),
           version: vars.seg.version,
         }),
       }),
@@ -559,38 +567,25 @@ export default function EditorPage() {
     onError: (err: Error) => handleMutationError(err, "Không thể cập nhật đoạn"),
   });
 
-  const speakerRoleMutation = useMutation({
-    mutationFn: (vars: { label: string; role: string }) =>
-      apiFetch(`/audio/${activeAudioId}/speakers/${encodeURIComponent(vars.label)}`, {
-        method: "PATCH",
-        body: JSON.stringify({ role: vars.role }),
-      }),
-    onSuccess: async (_res, vars) => {
-      notify("success", `Đã gán role "${vars.role}" cho ${vars.label}.`);
-      await invalidateAll();
-    },
-    onError: (err: Error) => notify("error", `Lỗi gán role: ${err.message}`),
-  });
-
   const handleCorrect = useCallback(() => {
-    if (!current || isCurrentLocked || verdictMutation.isPending) return;
+    if (!current || isCurrentLocked || hasTextEdited || verdictMutation.isPending) return;
     verdictMutation.mutate({
       seg: current,
       verdict: "correct",
       text: draftText,
       errorTypes: [],
     });
-  }, [current, isCurrentLocked, draftText, verdictMutation]);
+  }, [current, isCurrentLocked, hasTextEdited, draftText, verdictMutation]);
 
   const handleIncorrect = useCallback(() => {
-    if (!current || isCurrentLocked || verdictMutation.isPending) return;
+    if (!current || isCurrentLocked || !hasTextEdited || verdictMutation.isPending) return;
     verdictMutation.mutate({
       seg: current,
       verdict: "incorrect",
       text: draftText,
       errorTypes: draftErrorTypes,
     });
-  }, [current, isCurrentLocked, draftText, draftErrorTypes, verdictMutation]);
+  }, [current, isCurrentLocked, hasTextEdited, draftText, draftErrorTypes, verdictMutation]);
 
   const handleDiscard = useCallback(() => {
     if (!current || isCurrentLocked || patchSegmentMutation.isPending) return;
@@ -603,24 +598,13 @@ export default function EditorPage() {
   }, [current, isCurrentLocked, currentIdx, patchSegmentMutation]);
 
   const handleSaveDraft = useCallback(() => {
-    if (!current || isCurrentLocked || saveTranscriptMutation.isPending) return;
+    if (!current || isCurrentLocked || !hasTextEdited || saveTranscriptMutation.isPending) return;
     saveTranscriptMutation.mutate({ seg: current, text: draftText });
-  }, [current, isCurrentLocked, draftText, saveTranscriptMutation]);
-
-  const handleRoleChange = useCallback(
-    (role: string) => {
-      if (!current?.speaker_local) return;
-      speakerRoleMutation.mutate({ label: current.speaker_local, role });
-    },
-    [current?.speaker_local, speakerRoleMutation],
-  );
+  }, [current, isCurrentLocked, hasTextEdited, draftText, saveTranscriptMutation]);
 
   // Keyboard shortcuts with preventDefault()
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const inField = target?.tagName === "TEXTAREA" || target?.tagName === "INPUT";
-
       if (e.ctrlKey && e.code === "Space") {
         e.preventDefault();
         togglePlay();
@@ -645,15 +629,11 @@ export default function EditorPage() {
       } else if (e.ctrlKey && e.key === "ArrowDown") {
         e.preventDefault();
         setSpeed((s) => Math.max(0.5, Number((s - 0.25).toFixed(2))));
-      } else if (e.altKey && ["1", "2", "3"].includes(e.key) && !inField) {
-        e.preventDefault();
-        const roleOpt = SPEAKER_ROLE_OPTIONS[Number(e.key) - 1];
-        if (roleOpt) handleRoleChange(roleOpt.label);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [togglePlay, handleCorrect, handleIncorrect, handleDiscard, seekRelative, handleRoleChange]);
+  }, [togglePlay, handleCorrect, handleIncorrect, handleDiscard, seekRelative]);
 
   if (audioListQuery.isLoading) {
     return (
@@ -829,10 +809,16 @@ export default function EditorPage() {
               aria-label="Đoạn sau"
             />
           </Tooltip>
-          <Tooltip title="Lưu nháp (không nộp đoạn)">
+          <Tooltip
+            title={
+              !hasTextEdited
+                ? "Chưa chỉnh sửa nội dung"
+                : "Lưu nháp (không nộp đoạn)"
+            }
+          >
             <Button
               icon={<SaveOutlined />}
-              disabled={!current || isCurrentLocked}
+              disabled={!current || isCurrentLocked || !hasTextEdited}
               loading={saveTranscriptMutation.isPending}
               onClick={handleSaveDraft}
             >
@@ -1005,8 +991,8 @@ export default function EditorPage() {
             </Card>
           </Col>
 
-          {/* Center: Real ASR text + verdict workspace */}
-          <Col xs={24} lg={12}>
+          {/* Center: Real ASR text + verdict workspace (expanded; right metadata panel hidden) */}
+          <Col xs={24} lg={18}>
             {current && (
               <Card size="small" style={{ borderColor: "var(--color-border)", height: "100%" }}>
                 <Space direction="vertical" size={14} style={{ width: "100%" }}>
@@ -1228,7 +1214,7 @@ export default function EditorPage() {
                           fontSize: 13,
                         }}
                       >
-                        {current.llm_text}
+                        {toLowerVi(current.llm_text)}
                       </div>
                     </div>
                   )}
@@ -1251,27 +1237,43 @@ export default function EditorPage() {
                   </div>
 
                   <Space wrap size={10}>
-                    <Tooltip title="Bản ASR không sai từ nào — nộp ngay & tự chuyển đoạn/file tiếp (Ctrl+Shift+Enter)">
+                    <Tooltip
+                      title={
+                        hasTextEdited
+                          ? "Bạn đã chỉnh sửa nội dung — hãy bấm Lưu sửa"
+                          : "Bản ASR không sai từ nào — nộp ngay & tự chuyển đoạn/file tiếp (Ctrl+Shift+Enter)"
+                      }
+                    >
                       <Button
                         type="default"
                         className="editor-verdict-btn"
                         icon={<CheckOutlined />}
-                        disabled={isCurrentLocked}
+                        disabled={isCurrentLocked || hasTextEdited}
                         loading={verdictMutation.isPending}
                         onClick={handleCorrect}
-                        style={{ borderColor: "var(--priority-green)", color: "#15803D" }}
+                        style={
+                          isCurrentLocked || hasTextEdited
+                            ? undefined
+                            : { borderColor: "var(--priority-green)", color: "#15803D" }
+                        }
                       >
                         Đúng
                         <span className="kbd-hint">Ctrl+Shift+↵</span>
                       </Button>
                     </Tooltip>
-                    <Tooltip title="Lưu bản chỉnh sửa & nộp ngay — tự chuyển đoạn/file tiếp (Ctrl+Enter)">
+                    <Tooltip
+                      title={
+                        !hasTextEdited
+                          ? "Chưa chỉnh sửa nội dung — hãy bấm Đúng nếu bản ASR chính xác"
+                          : "Lưu bản chỉnh sửa & nộp ngay — tự chuyển đoạn/file tiếp (Ctrl+Enter)"
+                      }
+                    >
                       <Button
                         danger
                         type="primary"
                         className="editor-verdict-btn"
                         icon={<CloseOutlined />}
-                        disabled={isCurrentLocked}
+                        disabled={isCurrentLocked || !hasTextEdited}
                         loading={verdictMutation.isPending}
                         onClick={handleIncorrect}
                       >
@@ -1305,136 +1307,6 @@ export default function EditorPage() {
                         );
                       })}
                     </Space>
-                  </div>
-                </Space>
-              </Card>
-            )}
-          </Col>
-
-          {/* Right: Speaker role, tags, note */}
-          <Col xs={24} lg={6}>
-            {current && (
-              <Card size="small" style={{ borderColor: "var(--color-border)", height: "100%" }}>
-                <Space direction="vertical" size={14} style={{ width: "100%" }}>
-                  <div>
-                    <label htmlFor="speaker-role-select" style={{ fontSize: 12, fontWeight: 600 }}>
-                      Vai trò {current.speaker_local ?? `ch${current.channel}`} (cả file)
-                    </label>
-                    <Select
-                      id="speaker-role-select"
-                      allowClear
-                      placeholder="Chọn role..."
-                      value={current.role ?? undefined}
-                      onChange={(val) => val && handleRoleChange(val)}
-                      loading={speakerRoleMutation.isPending}
-                      style={{ width: "100%", marginTop: 4 }}
-                      options={SPEAKER_ROLE_OPTIONS.map((opt) => ({
-                        value: opt.label,
-                        label: `${opt.label} (${opt.shortcut})`,
-                      }))}
-                    />
-                  </div>
-
-                  <div>
-                    <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>Nhãn đoạn</div>
-                    <Space wrap size={6}>
-                      {SEGMENT_TAG_OPTIONS.map((tag) => {
-                        const active = (current.tags ?? []).includes(tag);
-                        return (
-                          <button
-                            key={tag}
-                            type="button"
-                            className="chip-btn"
-                            aria-pressed={active}
-                            disabled={isCurrentLocked}
-                            onClick={() =>
-                              patchSegmentMutation.mutate({
-                                seg: current,
-                                patch: {
-                                  tags: active
-                                    ? current.tags.filter((t) => t !== tag)
-                                    : [...current.tags, tag],
-                                },
-                              })
-                            }
-                          >
-                            {tag}
-                          </button>
-                        );
-                      })}
-                    </Space>
-                    {(current.tags ?? []).includes("thông tin cá nhân") && (
-                      <Alert
-                        style={{ marginTop: 8 }}
-                        type="info"
-                        showIcon
-                        message="Đoạn này sẽ tự động bị loại khi export STT mặc định."
-                      />
-                    )}
-                  </div>
-
-                  <div>
-                    <label htmlFor="seg-note-input" style={{ fontSize: 12, fontWeight: 600 }}>
-                      Ghi chú
-                    </label>
-                    <Input.TextArea
-                      id="seg-note-input"
-                      rows={2}
-                      disabled={isCurrentLocked}
-                      value={draftNote}
-                      onChange={(e) => setDraftNote(e.target.value)}
-                      onBlur={() => {
-                        if (!isCurrentLocked && draftNote !== (current.note ?? "")) {
-                          patchSegmentMutation.mutate({
-                            seg: current,
-                            patch: { note: draftNote },
-                            successMsg: "Đã lưu ghi chú đoạn.",
-                          });
-                        }
-                      }}
-                      placeholder="Ví dụ: nói nhỏ, có tiếng xe ngoài"
-                      style={{ marginTop: 4 }}
-                    />
-                  </div>
-
-                  <div
-                    style={{
-                      padding: "8px 10px",
-                      background: "#F8FAFC",
-                      borderRadius: "var(--radius-sm)",
-                      border: "1px solid var(--color-border)",
-                      fontSize: 12,
-                    }}
-                  >
-                    <div className="mono" style={{ color: "var(--color-text-muted)", marginBottom: 6 }}>
-                      #{getSegNumber(current, currentIdx)} · {formatClock(current.start_ms / 1000)}–{formatClock(current.end_ms / 1000)} · v{current.version}
-                      {typeof current.audio_metrics?.snr_db === "number" && (
-                        <>
-                          <br />
-                          SNR: {current.audio_metrics.snr_db.toFixed(1)} dB
-                          {typeof current.audio_metrics?.peak_dbfs === "number"
-                            ? ` · Peak: ${current.audio_metrics.peak_dbfs.toFixed(1)} dBFS`
-                            : ""}
-                        </>
-                      )}
-                      {current.model_version && (
-                        <>
-                          <br />
-                          {current.model_version}
-                        </>
-                      )}
-                    </div>
-                    {current.text_spoken && (
-                      <details className="disclosure-box" style={{ marginBottom: 8 }}>
-                        <summary style={{ fontSize: 12 }}>Dạng đọc chuẩn hóa</summary>
-                        <div className="disclosure-body" style={{ fontSize: 12 }}>
-                          {current.text_spoken}
-                        </div>
-                      </details>
-                    )}
-                    <Link to="/guide#rules" style={{ fontWeight: 600 }}>
-                      Quy tắc Đúng/Sai →
-                    </Link>
                   </div>
                 </Space>
               </Card>

@@ -203,7 +203,7 @@ export default function ReviewPage() {
   useEffect(() => {
     setRejectReason("");
     setReasonError(null);
-    setQuickFixText(current?.current_text ?? current?.asr_text ?? "");
+    setQuickFixText((current?.current_text ?? current?.asr_text ?? "").toLocaleLowerCase("vi"));
     segEndRef.current = current ? current.end_ms / 1000 : 0;
     if (audioRef.current) {
       audioRef.current.pause();
@@ -400,7 +400,9 @@ export default function ReviewPage() {
     ""
   ).trim();
   const hasQuickFixChanges =
-    Boolean(current) && !isReviewedItem && quickFixText.trim() !== annotatorBaseText;
+    Boolean(current) &&
+    !isReviewedItem &&
+    quickFixText.trim().toLocaleLowerCase("vi") !== annotatorBaseText.toLocaleLowerCase("vi");
 
   const handleApprove = useCallback(() => {
     if (!current || isReviewedItem || decisionMutation.isPending) return;
@@ -412,7 +414,7 @@ export default function ReviewPage() {
     decisionMutation.mutate({
       segment_id: current.segment_id,
       decision: "approve",
-      edited_text: hasQuickFixChanges ? edited : null,
+      edited_text: hasQuickFixChanges ? edited.toLocaleUpperCase("vi") : null,
       version: current.version,
     });
   }, [current, isReviewedItem, decisionMutation, quickFixText, hasQuickFixChanges, notify]);

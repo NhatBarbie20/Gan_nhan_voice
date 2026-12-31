@@ -50,21 +50,23 @@ export function ReviewDiffPanel({
         ? "ASR (dạng đọc)"
         : "Gốc ASR";
 
-  const baseText =
+  const baseText = (
     effectiveMode === "llm"
       ? (llmText ?? "")
       : effectiveMode === "spoken"
         ? (asrSpoken ?? asrText ?? "")
-        : (asrText ?? "");
+        : (asrText ?? "")
+  ).toLocaleLowerCase("vi");
 
-  const annotatorRaw = annotatorText ?? "";
+  const annotatorRaw = (annotatorText ?? "").toLocaleLowerCase("vi");
   const annotatorTarget =
     effectiveMode === "spoken"
-      ? (annotatorSpoken ?? toSpokenPreview(annotatorRaw))
+      ? (annotatorSpoken ?? toSpokenPreview(annotatorRaw)).toLocaleLowerCase("vi")
       : annotatorRaw;
 
-  const reviewerRaw =
-    reviewerText !== null && reviewerText !== undefined ? reviewerText : annotatorRaw;
+  const reviewerRaw = (
+    reviewerText !== null && reviewerText !== undefined ? reviewerText : annotatorRaw
+  ).toLocaleLowerCase("vi");
   const reviewerTarget =
     effectiveMode === "spoken" ? toSpokenPreview(reviewerRaw) : reviewerRaw;
 

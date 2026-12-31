@@ -47,6 +47,11 @@ from voice_api.services.pipeline_runner import _resolve_local_path, _resolve_loc
 ExportFormat = Literal["master", "stt", "tts", "rttm", "asr_eval", "llm_correction"]
 
 
+def _to_export_upper(text: str | None) -> str:
+    """Keep exported written transcripts UPPERCASE per Thinklabs STT v1 convention."""
+    return (text or "").strip().upper()
+
+
 class ExportNotFoundError(LookupError):
     """Raised when the requested export snapshot does not exist."""
 
@@ -379,8 +384,8 @@ class ExportService:
                     cur_tr = cur_trs.get(seg.current_transcript_id or "") or asr_tr
                     judgement = latest_judgement.get(seg.id)
 
-                    asr_text = (asr_tr.text if asr_tr else "").strip()
-                    current_text = (cur_tr.text if cur_tr else "").strip()
+                    asr_text = _to_export_upper(asr_tr.text if asr_tr else "")
+                    current_text = _to_export_upper(cur_tr.text if cur_tr else "")
                     corrected_text = current_text if current_text else asr_text
                     fixed = "yes" if corrected_text != asr_text else "no"
                     start_s = round(seg.start_ms / 1000.0, 3)
@@ -535,7 +540,7 @@ class ExportService:
                     sp = speakers.get(seg.file_speaker_id) if seg.file_speaker_id else None
                     asr_tr = asr_trs.get(seg.id)
                     cur_tr = cur_trs.get(seg.current_transcript_id or "") or asr_tr
-                    text_written = (cur_tr.text if cur_tr else "").strip()
+                    text_written = _to_export_upper(cur_tr.text if cur_tr else "")
                     text_spoken = (
                         cur_tr.text_spoken
                         if cur_tr and cur_tr.text_spoken
@@ -673,7 +678,7 @@ class ExportService:
                     sp = speakers.get(seg.file_speaker_id) if seg.file_speaker_id else None
                     asr_tr = asr_trs.get(seg.id)
                     cur_tr = cur_trs.get(seg.current_transcript_id or "") or asr_tr
-                    text_written = (cur_tr.text if cur_tr else "").strip()
+                    text_written = _to_export_upper(cur_tr.text if cur_tr else "")
                     text_spoken = (
                         cur_tr.text_spoken
                         if cur_tr and cur_tr.text_spoken
@@ -880,8 +885,8 @@ class ExportService:
                     asr_tr = asr_trs.get(seg.id)
                     cur_tr = cur_trs.get(seg.current_transcript_id or "") or asr_tr
                     judgement = latest_judgement.get(seg.id)
-                    asr_text = asr_tr.text if asr_tr else ""
-                    human_text = cur_tr.text if cur_tr else ""
+                    asr_text = _to_export_upper(asr_tr.text if asr_tr else "")
+                    human_text = _to_export_upper(cur_tr.text if cur_tr else "")
                     spoken = (
                         cur_tr.text_spoken
                         if cur_tr and cur_tr.text_spoken
@@ -973,8 +978,8 @@ class ExportService:
                     asr_tr = asr_trs.get(seg.id)
                     cur_tr = cur_trs.get(seg.current_transcript_id or "") or asr_tr
                     judgement = latest_judgement.get(seg.id)
-                    asr_text = (asr_tr.text if asr_tr else "").strip()
-                    target_text = (cur_tr.text if cur_tr else "").strip()
+                    asr_text = _to_export_upper(asr_tr.text if asr_tr else "")
+                    target_text = _to_export_upper(cur_tr.text if cur_tr else "")
                     if not asr_text:
                         continue
                     offset_s = round(seg.start_ms / 1000.0, 3)

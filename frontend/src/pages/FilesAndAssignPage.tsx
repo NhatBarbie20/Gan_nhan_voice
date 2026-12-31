@@ -2517,10 +2517,10 @@ export default function FilesAndAssignPage() {
                           render: (val?: string | null) =>
                             val ? (
                               <Typography.Text
-                                ellipsis={{ tooltip: val }}
+                                ellipsis={{ tooltip: val.toLocaleLowerCase("vi") }}
                                 style={{ maxWidth: 320, fontSize: 12.5 }}
                               >
-                                {val}
+                                {val.toLocaleLowerCase("vi")}
                               </Typography.Text>
                             ) : (
                               <Typography.Text type="secondary" style={{ fontSize: 12 }}>

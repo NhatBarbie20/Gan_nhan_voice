@@ -350,8 +350,11 @@ export function FileSegmentsExpandPanel({
             key: "asr_text",
             render: (val?: string | null) =>
               val ? (
-                <Typography.Text ellipsis={{ tooltip: val }} style={{ maxWidth: 340, fontSize: 12.5 }}>
-                  {val}
+                <Typography.Text
+                  ellipsis={{ tooltip: val.toLocaleLowerCase("vi") }}
+                  style={{ maxWidth: 340, fontSize: 12.5 }}
+                >
+                  {val.toLocaleLowerCase("vi")}
                 </Typography.Text>
               ) : (
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>
