@@ -650,6 +650,94 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/{project_id}/audio/page": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Danh sách file audio/video phân trang server-side kèm KPI & tổng hợp thư mục */
+        get: {
+            parameters: {
+                query?: {
+                    folder_name?: string;
+                    status?: string;
+                    q?: string;
+                    limit?: number;
+                    offset?: number;
+                };
+                header?: never;
+                path: {
+                    project_id: components["parameters"]["ProjectId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Paginated audio list with KPIs and folder aggregates */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AudioFilePageResponse"];
+                    };
+                };
+                403: components["responses"]["Forbidden"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/audio/ids": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Trả về danh sách ID file khớp bộ lọc (phục vụ Chọn tất cả / STT xuyên trang) */
+        get: {
+            parameters: {
+                query?: {
+                    folder_name?: string;
+                    status?: string;
+                    q?: string;
+                };
+                header?: never;
+                path: {
+                    project_id: components["parameters"]["ProjectId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Ordered audio ID list */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AudioFileIdsResponse"];
+                    };
+                };
+                403: components["responses"]["Forbidden"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{project_id}/audio": {
         parameters: {
             query?: never;
@@ -3225,6 +3313,39 @@ export interface components {
             /** Format: date-time */
             finished_at?: string | null;
             duration_ms?: number | null;
+        };
+        AudioFileIdsResponse: {
+            project_id: string;
+            total: number;
+            audio_ids: string[];
+        };
+        AudioFolderSummary: {
+            name?: string | null;
+            file_count: number;
+            segment_count: number;
+            pending_count: number;
+            failed_count: number;
+        };
+        AudioPageKpis: {
+            total_files: number;
+            pending_files: number;
+            failed_files: number;
+            assigned_files: number;
+            unassigned_files: number;
+            total_segments: number;
+            done_segments: number;
+            unassigned_segments: number;
+            assigned_todo_segments: number;
+            has_active_jobs: boolean;
+        };
+        AudioFilePageResponse: {
+            project_id: string;
+            total: number;
+            offset: number;
+            limit: number;
+            kpis: components["schemas"]["AudioPageKpis"];
+            folders: components["schemas"]["AudioFolderSummary"][];
+            items: components["schemas"]["AudioFileDetail"][];
         };
         AudioFileDetail: {
             id: string;

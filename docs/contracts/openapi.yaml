@@ -294,6 +294,58 @@ paths:
         '204': { description: Deleted }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /projects/{project_id}/audio/page:
+    get:
+      tags: [audio]
+      summary: Danh sách file audio/video phân trang server-side kèm KPI & tổng hợp thư mục
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - name: folder_name
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { type: string, default: all }
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 15, minimum: 1, maximum: 200 }
+        - name: offset
+          in: query
+          schema: { type: integer, default: 0, minimum: 0 }
+      responses:
+        '200':
+          description: Paginated audio list with KPIs and folder aggregates
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AudioFilePageResponse' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /projects/{project_id}/audio/ids:
+    get:
+      tags: [audio]
+      summary: Trả về danh sách ID file khớp bộ lọc (phục vụ Chọn tất cả / STT xuyên trang)
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - name: folder_name
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { type: string, default: all }
+        - name: q
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Ordered audio ID list
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AudioFileIdsResponse' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
   /projects/{project_id}/audio:
     get:
       tags: [audio]
@@ -1912,6 +1964,69 @@ components:
         started_at: { type: string, format: date-time, nullable: true }
         finished_at: { type: string, format: date-time, nullable: true }
         duration_ms: { type: integer, nullable: true }
+
+    AudioFileIdsResponse:
+      type: object
+      required: [project_id, total, audio_ids]
+      properties:
+        project_id: { type: string }
+        total: { type: integer }
+        audio_ids:
+          type: array
+          items: { type: string }
+
+    AudioFolderSummary:
+      type: object
+      required: [file_count, segment_count, pending_count, failed_count]
+      properties:
+        name: { type: string, nullable: true }
+        file_count: { type: integer }
+        segment_count: { type: integer }
+        pending_count: { type: integer }
+        failed_count: { type: integer }
+
+    AudioPageKpis:
+      type: object
+      required:
+        [
+          total_files,
+          pending_files,
+          failed_files,
+          assigned_files,
+          unassigned_files,
+          total_segments,
+          done_segments,
+          unassigned_segments,
+          assigned_todo_segments,
+          has_active_jobs,
+        ]
+      properties:
+        total_files: { type: integer }
+        pending_files: { type: integer }
+        failed_files: { type: integer }
+        assigned_files: { type: integer }
+        unassigned_files: { type: integer }
+        total_segments: { type: integer }
+        done_segments: { type: integer }
+        unassigned_segments: { type: integer }
+        assigned_todo_segments: { type: integer }
+        has_active_jobs: { type: boolean }
+
+    AudioFilePageResponse:
+      type: object
+      required: [project_id, total, offset, limit, kpis, folders, items]
+      properties:
+        project_id: { type: string }
+        total: { type: integer }
+        offset: { type: integer }
+        limit: { type: integer }
+        kpis: { $ref: '#/components/schemas/AudioPageKpis' }
+        folders:
+          type: array
+          items: { $ref: '#/components/schemas/AudioFolderSummary' }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AudioFileDetail' }
 
     AudioFileDetail:
       type: object

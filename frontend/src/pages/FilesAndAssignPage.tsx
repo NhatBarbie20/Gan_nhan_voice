@@ -18,7 +18,6 @@ import {
   PauseCircleOutlined,
   PlayCircleOutlined,
   ReloadOutlined,
-  RightOutlined,
   SearchOutlined,
   StopOutlined,
   TeamOutlined,
@@ -78,6 +77,8 @@ type ProjectMember = components["schemas"]["ProjectMemberResponse"];
 type AssignFolderResponse = components["schemas"]["AssignFolderResponse"];
 type RenameFolderResponse = components["schemas"]["RenameFolderResponse"];
 type RetryFailedPipelineResponse = components["schemas"]["RetryFailedPipelineResponse"];
+type AudioFilePageResponse = components["schemas"]["AudioFilePageResponse"];
+type AudioFileIdsResponse = components["schemas"]["AudioFileIdsResponse"];
 
 type UploadErrorItem = {
   name: string;
@@ -96,16 +97,30 @@ type UploadQueueState = {
   duplicates: number;
   skippedUnsupported: number;
   total: number;
+  activeConcurrency: number;
   currentName: string;
   showErrors: boolean;
   errors: UploadErrorItem[];
 };
 
-const UPLOAD_CONCURRENCY = 3;
+const MAX_UPLOAD_CONCURRENCY = 3;
+const RETRY_BACKOFF_MS = [600, 1500, 3500];
+const UI_FLUSH_INTERVAL_MS = 250;
 const UPLOAD_REFRESH_EVERY = 25;
 const UPLOAD_REFRESH_MIN_MS = 4000;
 const MODAL_PAGE_SIZE = 50;
+const BATCH_MUTATION_CHUNK_SIZE = 500;
+const MAX_INLINE_FOLDER_PILLS = 8;
 const RETRYABLE_HTTP_STATUS = new Set([429, 502, 503, 504]);
+const THROTTLE_HTTP_STATUS = new Set([429, 503, 504]);
+
+function chunkArray<T>(items: T[], size: number = BATCH_MUTATION_CHUNK_SIZE): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    out.push(items.slice(i, i + size));
+  }
+  return out;
+}
 
 function isRetryableUploadError(err: unknown): boolean {
   if (err instanceof ApiError) {
@@ -218,9 +233,16 @@ export default function FilesAndAssignPage() {
   const [consentOk, setConsentOk] = useState(true);
   const [instructionOpen, setInstructionOpen] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
+  const [scanningCount, setScanningCount] = useState<number | null>(null);
   const [uploadQueue, setUploadQueue] = useState<UploadQueueState | null>(null);
+  const [batchOpProgress, setBatchOpProgress] = useState<{
+    label: string;
+    done: number;
+    total: number;
+  } | null>(null);
   const uploadPausedRef = useRef(false);
   const uploadCancelledRef = useRef(false);
+  const uploadErrorsRef = useRef<UploadErrorItem[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -231,22 +253,47 @@ export default function FilesAndAssignPage() {
     }
   }, [ingestCollapsed]);
 
-  // By-file filters, folder grouping & selection
+  // By-file filters, server-side pagination, folder grouping & selection
+  const [folderFilter, setFolderFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<
     "all" | "pending" | "unassigned" | "assigned" | "failed"
   >("all");
   const [searchText, setSearchText] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [filePage, setFilePage] = useState(1);
+  const [filePageSize, setFilePageSize] = useState(15);
   const [selectedAudioKeys, setSelectedAudioKeys] = useState<Key[]>([]);
   const [expandedAudioKeys, setExpandedAudioKeys] = useState<Key[]>([]);
-  const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
+  const [selectingAllIds, setSelectingAllIds] = useState(false);
   const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [groupTargetName, setGroupTargetName] = useState("");
   const [modalSelectedIds, setModalSelectedIds] = useState<string[]>([]);
   const [modalIndexInput, setModalIndexInput] = useState("");
   const [modalSearch, setModalSearch] = useState("");
+  const [debouncedModalSearch, setDebouncedModalSearch] = useState("");
   const [modalPage, setModalPage] = useState(1);
+  const [modalBusy, setModalBusy] = useState(false);
   const [renameTargetFolder, setRenameTargetFolder] = useState<string | null>(null);
   const [renameFolderName, setRenameFolderName] = useState("");
+  const selectedFilesCacheRef = useRef<Map<string, AudioFileDetail>>(new Map());
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(searchText.trim()), 250);
+    return () => clearTimeout(t);
+  }, [searchText]);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedModalSearch(modalSearch.trim()), 250);
+    return () => clearTimeout(t);
+  }, [modalSearch]);
+
+  useEffect(() => {
+    setFilePage(1);
+  }, [folderFilter, statusFilter, debouncedSearch, activeProjectId]);
+
+  useEffect(() => {
+    setModalPage(1);
+  }, [debouncedModalSearch, groupModalOpen]);
 
   // Segment Pool filters & selection
   const [poolAudioFilter, setPoolAudioFilter] = useState<string>("all");
@@ -265,19 +312,48 @@ export default function FilesAndAssignPage() {
   const [rerunningStep, setRerunningStep] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  const audioQuery = useQuery<AudioFileDetail[]>({
-    queryKey: ["project-audio", activeProjectId],
-    queryFn: () => apiFetch<AudioFileDetail[]>(`/projects/${activeProjectId}/audio`),
+  const pageQueryParams = useMemo(() => {
+    const p = new URLSearchParams();
+    if (folderFilter !== "all") p.set("folder_name", folderFilter);
+    if (statusFilter !== "all") p.set("status", statusFilter);
+    if (debouncedSearch) p.set("q", debouncedSearch);
+    p.set("limit", String(filePageSize));
+    p.set("offset", String((filePage - 1) * filePageSize));
+    return p.toString();
+  }, [folderFilter, statusFilter, debouncedSearch, filePage, filePageSize]);
+
+  const audioPageQuery = useQuery<AudioFilePageResponse>({
+    queryKey: ["project-audio-page", activeProjectId, pageQueryParams],
+    queryFn: () =>
+      apiFetch<AudioFilePageResponse>(
+        `/projects/${activeProjectId}/audio/page?${pageQueryParams}`,
+      ),
+    enabled: Boolean(activeProjectId),
+    placeholderData: (prev) => prev,
     refetchInterval: (query) => {
-      const rows = query.state.data ?? [];
-      const hasActive = rows.some(
-        (r) =>
-          r.status === "pending" ||
-          r.jobs.some((j) => j.state === "running" || j.state === "queued"),
-      );
-      if (!hasActive) return false;
-      return rows.length > 200 ? 5000 : 4000;
+      const kpis = query.state.data?.kpis;
+      if (!kpis?.has_active_jobs) return false;
+      return kpis.total_files > 500 ? 5000 : 4000;
     },
+    retry: 1,
+  });
+
+  const modalQueryParams = useMemo(() => {
+    const p = new URLSearchParams();
+    if (debouncedModalSearch) p.set("q", debouncedModalSearch);
+    p.set("limit", String(MODAL_PAGE_SIZE));
+    p.set("offset", String((modalPage - 1) * MODAL_PAGE_SIZE));
+    return p.toString();
+  }, [debouncedModalSearch, modalPage]);
+
+  const modalPageQuery = useQuery<AudioFilePageResponse>({
+    queryKey: ["project-audio-modal", activeProjectId, modalQueryParams],
+    queryFn: () =>
+      apiFetch<AudioFilePageResponse>(
+        `/projects/${activeProjectId}/audio/page?${modalQueryParams}`,
+      ),
+    enabled: Boolean(activeProjectId && groupModalOpen),
+    placeholderData: (prev) => prev,
     retry: 1,
   });
 
@@ -319,96 +395,56 @@ export default function FilesAndAssignPage() {
     return map;
   }, [activeMembers]);
 
-  const allFiles = audioQuery.data ?? [];
+  const pageItems = useMemo(() => audioPageQuery.data?.items ?? [], [audioPageQuery.data?.items]);
+  const pageTotal = audioPageQuery.data?.total ?? 0;
+  const serverFolders = useMemo(
+    () => audioPageQuery.data?.folders ?? [],
+    [audioPageQuery.data?.folders],
+  );
+  const namedFolders = useMemo(
+    () => serverFolders.filter((f) => Boolean(f.name)),
+    [serverFolders],
+  );
+  const ungroupedSummary = useMemo(
+    () => serverFolders.find((f) => !f.name) ?? null,
+    [serverFolders],
+  );
+  const existingFolderNames = useMemo(
+    () => namedFolders.map((f) => f.name as string),
+    [namedFolders],
+  );
+
   const fileKpis = useMemo(() => {
-    let totalSegments = 0;
-    let unassignedSegments = 0;
-    let doneSegments = 0;
-    let pendingFiles = 0;
-    let failedFiles = 0;
-    let unassignedFiles = 0;
-    for (const f of allFiles) {
-      totalSegments += f.segment_count ?? 0;
-      unassignedSegments += f.unassigned_segment_count ?? 0;
-      doneSegments += f.done_segment_count ?? 0;
-      if (f.status === "pending") pendingFiles += 1;
-      if (f.status === "failed") failedFiles += 1;
-      if ((f.assignments?.length ?? 0) === 0 && !f.assignee_id) unassignedFiles += 1;
-    }
-    const assignedTodoSegments = Math.max(0, totalSegments - unassignedSegments - doneSegments);
+    const k = audioPageQuery.data?.kpis;
     return {
-      totalSegments,
-      unassignedSegments,
-      doneSegments,
-      assignedTodoSegments,
-      pendingFiles,
-      failedFiles,
-      unassignedFiles,
-      assignedFiles: allFiles.length - unassignedFiles,
+      totalFiles: k?.total_files ?? 0,
+      totalSegments: k?.total_segments ?? 0,
+      unassignedSegments: k?.unassigned_segments ?? 0,
+      doneSegments: k?.done_segments ?? 0,
+      assignedTodoSegments: k?.assigned_todo_segments ?? 0,
+      pendingFiles: k?.pending_files ?? 0,
+      failedFiles: k?.failed_files ?? 0,
+      unassignedFiles: k?.unassigned_files ?? 0,
+      assignedFiles: k?.assigned_files ?? 0,
     };
-  }, [allFiles]);
+  }, [audioPageQuery.data?.kpis]);
 
-  const filteredFiles = useMemo(() => {
-    const q = searchText.trim().toLowerCase();
-    return allFiles.filter((f) => {
-      if (q) {
-        const hay = `${f.name} ${f.folder_name ?? ""}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      const isFullyUnassigned = (f.assignments?.length ?? 0) === 0 && !f.assignee_id;
-      const hasUnassignedSegs = (f.unassigned_segment_count ?? 0) > 0;
-      if (statusFilter === "pending") return f.status === "pending";
-      if (statusFilter === "failed") return f.status === "failed";
-      if (statusFilter === "unassigned") return isFullyUnassigned || hasUnassignedSegs;
-      if (statusFilter === "assigned") return !isFullyUnassigned;
-      return true;
-    });
-  }, [allFiles, statusFilter, searchText]);
-
-  const existingFolderNames = useMemo(() => {
-    const set = new Set<string>();
-    for (const f of allFiles) {
-      if (f.folder_name) set.add(f.folder_name);
+  useEffect(() => {
+    const cache = selectedFilesCacheRef.current;
+    for (const row of pageItems) {
+      cache.set(row.id, row);
     }
-    return Array.from(set).sort((a, b) => a.localeCompare(b, "vi"));
-  }, [allFiles]);
-
-  const { folderGroups, ungroupedFiles, orderedVisibleFiles, audioIndexMap } = useMemo(() => {
-    const map = new Map<string, AudioFileDetail[]>();
-    const ungrouped: AudioFileDetail[] = [];
-    for (const f of filteredFiles) {
-      if (f.folder_name) {
-        const list = map.get(f.folder_name);
-        if (list) list.push(f);
-        else map.set(f.folder_name, [f]);
-      } else {
-        ungrouped.push(f);
-      }
-    }
-    const groups = Array.from(map.entries())
-      .sort(([a], [b]) => a.localeCompare(b, "vi"))
-      .map(([name, files]) => ({
-        name,
-        files,
-        segmentCount: files.reduce((sum, x) => sum + (x.segment_count ?? 0), 0),
-      }));
-    const ordered = [...groups.flatMap((g) => g.files), ...ungrouped];
-    const idxMap = new Map<string, number>();
-    ordered.forEach((f, idx) => idxMap.set(f.id, idx + 1));
-    return {
-      folderGroups: groups,
-      ungroupedFiles: ungrouped,
-      orderedVisibleFiles: ordered,
-      audioIndexMap: idxMap,
-    };
-  }, [filteredFiles]);
-
-  const hasAnyFolder = folderGroups.length > 0;
+  }, [pageItems]);
 
   const selectedFiles = useMemo(() => {
-    const keySet = new Set(selectedAudioKeys.map(String));
-    return allFiles.filter((f) => keySet.has(f.id));
-  }, [allFiles, selectedAudioKeys]);
+    const out: AudioFileDetail[] = [];
+    const cache = selectedFilesCacheRef.current;
+    for (const k of selectedAudioKeys) {
+      const f = cache.get(String(k));
+      if (f) out.push(f);
+    }
+    return out;
+  }, [selectedAudioKeys, pageItems]);
 
   const selectedTotalSegments = useMemo(
     () => selectedFiles.reduce((sum, f) => sum + (f.segment_count ?? 0), 0),
@@ -524,12 +560,19 @@ export default function FilesAndAssignPage() {
   };
 
   const detailAudio = useMemo(
-    () => allFiles.find((f) => f.id === detailAudioId) ?? null,
-    [allFiles, detailAudioId],
+    () =>
+      detailAudioId
+        ? pageItems.find((f) => f.id === detailAudioId) ??
+          selectedFilesCacheRef.current.get(detailAudioId) ??
+          null
+        : null,
+    [pageItems, detailAudioId],
   );
 
   const invalidateAssignmentQueries = async () => {
     await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["project-audio-page", activeProjectId] }),
+      queryClient.invalidateQueries({ queryKey: ["project-audio-modal", activeProjectId] }),
       queryClient.invalidateQueries({ queryKey: ["project-audio", activeProjectId] }),
       queryClient.invalidateQueries({ queryKey: ["project-segments", activeProjectId] }),
       queryClient.invalidateQueries({ queryKey: ["audio-segments"] }),
@@ -539,13 +582,45 @@ export default function FilesAndAssignPage() {
   };
 
   const setFolderMutation = useMutation({
-    mutationFn: (payload: { audio_ids: string[]; folder_name: string | null }) =>
-      apiFetch<AssignFolderResponse>(`/projects/${activeProjectId}/audio:set-folder`, {
-        method: "POST",
-        body: JSON.stringify(payload),
-      }),
+    mutationFn: async (payload: { audio_ids: string[]; folder_name: string | null }) => {
+      const chunks = chunkArray(payload.audio_ids, BATCH_MUTATION_CHUNK_SIZE);
+      let updatedCount = 0;
+      const updatedIds: string[] = [];
+      if (chunks.length > 1) {
+        setBatchOpProgress({
+          label: payload.folder_name ? `Đang gộp vào "${payload.folder_name}"` : "Đang gỡ thư mục",
+          done: 0,
+          total: payload.audio_ids.length,
+        });
+      }
+      try {
+        for (const chunk of chunks) {
+          const res = await apiFetch<AssignFolderResponse>(
+            `/projects/${activeProjectId}/audio:set-folder`,
+            {
+              method: "POST",
+              body: JSON.stringify({ audio_ids: chunk, folder_name: payload.folder_name }),
+            },
+          );
+          updatedCount += res.updated_count;
+          updatedIds.push(...(res.audio_ids ?? []));
+          if (chunks.length > 1) {
+            setBatchOpProgress((prev) =>
+              prev ? { ...prev, done: Math.min(prev.total, prev.done + chunk.length) } : prev,
+            );
+          }
+        }
+      } finally {
+        setBatchOpProgress(null);
+      }
+      return {
+        updated_count: updatedCount,
+        folder_name: payload.folder_name,
+        audio_ids: updatedIds,
+      };
+    },
     onSuccess: async (res) => {
-      await queryClient.invalidateQueries({ queryKey: ["project-audio", activeProjectId] });
+      await invalidateAssignmentQueries();
       setGroupModalOpen(false);
       setGroupTargetName("");
       setModalSelectedIds([]);
@@ -568,7 +643,10 @@ export default function FilesAndAssignPage() {
         body: JSON.stringify(payload),
       }),
     onSuccess: async (res) => {
-      await queryClient.invalidateQueries({ queryKey: ["project-audio", activeProjectId] });
+      await invalidateAssignmentQueries();
+      if (folderFilter === res.old_name) {
+        setFolderFilter(res.new_name ?? "all");
+      }
       setRenameTargetFolder(null);
       setRenameFolderName("");
       if (res.new_name) {
@@ -669,20 +747,33 @@ export default function FilesAndAssignPage() {
 
     uploadPausedRef.current = false;
     uploadCancelledRef.current = false;
+    uploadErrorsRef.current = [];
 
     const total = supported.length;
+    // Mutable slot array so each File handle is released immediately after upload for GC.
+    const slots: Array<DroppedMediaItem | null> = supported;
     let done = 0;
     let succeeded = 0;
     let failed = 0;
     let duplicates = 0;
     let cursor = 0;
+    let currentName = supported[0].file.name;
+    let activeConcurrency = Math.min(MAX_UPLOAD_CONCURRENCY, total);
+    let runningWorkers = 0;
+    let consecutiveOk = 0;
     let lastRefreshAt = Date.now();
     let lastRefreshDone = 0;
-    const collectedErrors: UploadErrorItem[] = [];
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastFlushAt = 0;
 
-    const syncQueueUi = (currentName: string, extra?: Partial<UploadQueueState>) => {
+    const flushUiNow = (forceActive = true, showErrors = false) => {
+      if (flushTimer !== null) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      lastFlushAt = Date.now();
       setUploadQueue({
-        active: true,
+        active: forceActive,
         paused: uploadPausedRef.current,
         cancelled: uploadCancelledRef.current,
         done,
@@ -691,18 +782,31 @@ export default function FilesAndAssignPage() {
         duplicates,
         skippedUnsupported: skipped,
         total,
+        activeConcurrency,
         currentName,
-        showErrors: false,
-        errors: [...collectedErrors],
-        ...extra,
+        showErrors,
+        errors: uploadErrorsRef.current.slice(),
       });
     };
 
-    syncQueueUi(supported[0].file.name);
+    const scheduleUiFlush = () => {
+      const elapsed = Date.now() - lastFlushAt;
+      if (elapsed >= UI_FLUSH_INTERVAL_MS) {
+        flushUiNow(true, false);
+        return;
+      }
+      if (flushTimer === null) {
+        flushTimer = setTimeout(() => {
+          flushTimer = null;
+          flushUiNow(true, false);
+        }, Math.max(0, UI_FLUSH_INTERVAL_MS - elapsed));
+      }
+    };
+
+    flushUiNow(true, false);
 
     const uploadOneWithRetry = async (item: DroppedMediaItem): Promise<void> => {
-      const backoffs = [600, 1500];
-      for (let attempt = 0; attempt <= backoffs.length; attempt += 1) {
+      for (let attempt = 0; attempt <= RETRY_BACKOFF_MS.length; attempt += 1) {
         if (uploadCancelledRef.current) return;
         const formData = new FormData();
         formData.append("file", item.file);
@@ -715,28 +819,45 @@ export default function FilesAndAssignPage() {
             `/projects/${activeProjectId}/audio`,
             formData,
           );
+          consecutiveOk += 1;
+          if (consecutiveOk >= 10 && activeConcurrency < MAX_UPLOAD_CONCURRENCY) {
+            activeConcurrency += 1;
+            consecutiveOk = 0;
+          }
           return;
         } catch (err) {
-          const isDup = err instanceof ApiError && err.status === 409;
-          if (isDup || !isRetryableUploadError(err) || attempt >= backoffs.length) {
+          const statusCode = err instanceof ApiError ? err.status : 0;
+          const isDup = statusCode === 409;
+          if (THROTTLE_HTTP_STATUS.has(statusCode)) {
+            activeConcurrency = Math.max(1, activeConcurrency - 1);
+            consecutiveOk = 0;
+          }
+          if (isDup || !isRetryableUploadError(err) || attempt >= RETRY_BACKOFF_MS.length) {
             throw err;
           }
-          await waitMs(backoffs[attempt]);
+          await waitMs(RETRY_BACKOFF_MS[attempt]);
         }
       }
     };
 
     const worker = async () => {
       while (true) {
-        while (uploadPausedRef.current && !uploadCancelledRef.current) {
-          await waitMs(200);
+        while (
+          !uploadCancelledRef.current &&
+          (uploadPausedRef.current || runningWorkers >= activeConcurrency)
+        ) {
+          await waitMs(120);
         }
         if (uploadCancelledRef.current) return;
         const myIdx = cursor;
         if (myIdx >= total) return;
         cursor += 1;
-        const item = supported[myIdx];
-        syncQueueUi(item.file.name);
+        const item = slots[myIdx];
+        if (!item) continue;
+        runningWorkers += 1;
+        currentName = item.file.name;
+        scheduleUiFlush();
+        let keepForRetry = false;
         try {
           await uploadOneWithRetry(item);
           if (uploadCancelledRef.current) return;
@@ -747,10 +868,11 @@ export default function FilesAndAssignPage() {
           const reason = err instanceof Error ? err.message : "Upload thất bại";
           if (isDup) {
             duplicates += 1;
-            collectedErrors.push({ name: item.file.name, reason, isDuplicate: true });
+            uploadErrorsRef.current.push({ name: item.file.name, reason, isDuplicate: true });
           } else {
             failed += 1;
-            collectedErrors.push({
+            keepForRetry = true;
+            uploadErrorsRef.current.push({
               name: item.file.name,
               reason,
               isDuplicate: false,
@@ -758,9 +880,13 @@ export default function FilesAndAssignPage() {
             });
           }
         } finally {
+          if (!keepForRetry) {
+            slots[myIdx] = null;
+          }
+          runningWorkers = Math.max(0, runningWorkers - 1);
           if (!uploadCancelledRef.current) {
             done += 1;
-            syncQueueUi(item.file.name);
+            scheduleUiFlush();
             const now = Date.now();
             if (
               done - lastRefreshDone >= UPLOAD_REFRESH_EVERY &&
@@ -768,41 +894,37 @@ export default function FilesAndAssignPage() {
             ) {
               lastRefreshDone = done;
               lastRefreshAt = now;
-              void queryClient.invalidateQueries({ queryKey: ["project-audio", activeProjectId] });
+              void queryClient.invalidateQueries({
+                queryKey: ["project-audio-page", activeProjectId],
+              });
             }
           }
         }
       }
     };
 
-    const concurrency = Math.min(UPLOAD_CONCURRENCY, total);
-    await Promise.all(Array.from({ length: concurrency }, () => worker()));
-    await queryClient.invalidateQueries({ queryKey: ["project-audio", activeProjectId] });
+    const maxWorkers = Math.min(MAX_UPLOAD_CONCURRENCY, total);
+    await Promise.all(Array.from({ length: maxWorkers }, () => worker()));
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["project-audio-page", activeProjectId] }),
+      queryClient.invalidateQueries({ queryKey: ["project-audio-modal", activeProjectId] }),
+      queryClient.invalidateQueries({ queryKey: ["project-audio", activeProjectId] }),
+    ]);
 
     const cancelled = uploadCancelledRef.current;
     const hasErrors = failed > 0 || duplicates > 0;
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
     if (hasErrors || cancelled) {
-      setUploadQueue({
-        active: false,
-        paused: false,
-        cancelled,
-        done,
-        succeeded,
-        failed,
-        duplicates,
-        skippedUnsupported: skipped,
-        total,
-        currentName: "",
-        showErrors: failed > 0,
-        errors: [...collectedErrors],
-      });
+      currentName = "";
+      flushUiNow(false, failed > 0);
     } else {
       setUploadQueue(null);
     }
 
-    const folderSet = new Set(supported.map((s) => s.folderName).filter(Boolean));
     const parts: string[] = [];
-    if (folderSet.size > 0) parts.push(`${folderSet.size} thư mục`);
     if (duplicates > 0) parts.push(`${duplicates} trùng`);
     if (failed > 0) parts.push(`${failed} lỗi`);
     if (skipped > 0) parts.push(`bỏ qua ${skipped} file không hỗ trợ`);
@@ -842,39 +964,94 @@ export default function FilesAndAssignPage() {
     await uploadMediaBatch(retryItems);
   };
 
+  const fetchMatchingAudioIds = async (opts: {
+    folder_name?: string;
+    status?: string;
+    q?: string;
+  }): Promise<string[]> => {
+    const p = new URLSearchParams();
+    if (opts.folder_name && opts.folder_name !== "all") p.set("folder_name", opts.folder_name);
+    if (opts.status && opts.status !== "all") p.set("status", opts.status);
+    if (opts.q?.trim()) p.set("q", opts.q.trim());
+    const res = await apiFetch<AudioFileIdsResponse>(
+      `/projects/${activeProjectId}/audio/ids?${p.toString()}`,
+    );
+    return res.audio_ids ?? [];
+  };
+
+  const handleSelectAllMatchingFiles = async (forceCheck?: boolean) => {
+    if (pageTotal === 0) return;
+    const shouldClear =
+      forceCheck === false ||
+      (forceCheck === undefined &&
+        pageTotal > 0 &&
+        selectedAudioKeys.length >= pageTotal &&
+        pageItems.every((f) => selectedAudioKeys.map(String).includes(f.id)));
+    if (shouldClear) {
+      setSelectedAudioKeys([]);
+      return;
+    }
+    setSelectingAllIds(true);
+    try {
+      const ids = await fetchMatchingAudioIds({
+        folder_name: folderFilter,
+        status: statusFilter,
+        q: debouncedSearch,
+      });
+      setSelectedAudioKeys(ids);
+      notify("info", `Đã chọn ${ids.length} file khớp bộ lọc (mọi trang).`);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Không thể tải danh sách ID file.");
+    } finally {
+      setSelectingAllIds(false);
+    }
+  };
+
   const openGroupFolderModal = () => {
     setModalSelectedIds(selectedAudioKeys.map(String));
     setGroupTargetName("");
     setModalIndexInput("");
     setModalSearch("");
+    setDebouncedModalSearch("");
     setModalPage(1);
     setGroupModalOpen(true);
   };
 
-  const applyModalIndexSelection = () => {
-    const indices = parseIndexSelection(modalIndexInput, orderedVisibleFiles.length);
+  const applyModalIndexSelection = async () => {
+    const modalTotal = modalPageQuery.data?.total ?? fileKpis.totalFiles;
+    const indices = parseIndexSelection(modalIndexInput, modalTotal);
     if (indices.length === 0) {
       notify(
         "warning",
-        `Nhập STT hợp lệ từ 1 đến ${orderedVisibleFiles.length} (ví dụ: 1-5, 8).`,
+        `Nhập STT hợp lệ từ 1 đến ${modalTotal} (ví dụ: 1-50, 80).`,
       );
       return;
     }
-    const ids = indices.map((n) => orderedVisibleFiles[n - 1].id);
-    setModalSelectedIds(ids);
-    notify("info", `Đã chọn ${ids.length} file theo STT.`);
+    setModalBusy(true);
+    try {
+      const allIds = await fetchMatchingAudioIds({ q: debouncedModalSearch });
+      const picked = indices
+        .map((n) => allIds[n - 1])
+        .filter((id): id is string => Boolean(id));
+      setModalSelectedIds(picked);
+      notify("info", `Đã chọn ${picked.length} file theo STT.`);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Không thể chọn theo STT.");
+    } finally {
+      setModalBusy(false);
+    }
   };
 
-  const toggleGroupSelection = (groupFiles: AudioFileDetail[], checked: boolean) => {
-    const ids = new Set(groupFiles.map((f) => f.id));
-    setSelectedAudioKeys((prev) => {
-      if (checked) {
-        const merged = new Set(prev.map(String));
-        ids.forEach((id) => merged.add(id));
-        return Array.from(merged);
-      }
-      return prev.filter((k) => !ids.has(String(k)));
-    });
+  const handleModalSelectAll = async () => {
+    setModalBusy(true);
+    try {
+      const allIds = await fetchMatchingAudioIds({ q: debouncedModalSearch });
+      setModalSelectedIds(allIds);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Không thể chọn tất cả.");
+    } finally {
+      setModalBusy(false);
+    }
   };
 
   const handleRerunStep = async (audioId: string, step: string) => {
@@ -884,7 +1061,7 @@ export default function FilesAndAssignPage() {
         method: "POST",
       });
       notify("info", `Đã xếp hàng chạy lại từ bước "${STEP_SHORT[step] ?? step}".`);
-      await queryClient.invalidateQueries({ queryKey: ["project-audio", activeProjectId] });
+      await invalidateAssignmentQueries();
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Không thể chạy lại");
     } finally {
@@ -897,7 +1074,8 @@ export default function FilesAndAssignPage() {
       apiFetch<DeleteAudioResponse>(`/audio/${audioId}`, { method: "DELETE" }),
     onMutate: (audioId) => setDeletingId(audioId),
     onSuccess: async (res) => {
-      setSelectedAudioKeys((prev) => prev.filter((k) => k !== res.id));
+      selectedFilesCacheRef.current.delete(res.id);
+      setSelectedAudioKeys((prev) => prev.filter((k) => String(k) !== res.id));
       if (detailAudioId === res.id) setDetailAudioId(null);
       await invalidateAssignmentQueries();
       await queryClient.invalidateQueries({ queryKey: ["project-stats", activeProjectId] });
@@ -908,13 +1086,42 @@ export default function FilesAndAssignPage() {
   });
 
   const batchDeleteMutation = useMutation({
-    mutationFn: (audioIds: string[]) =>
-      apiFetch<BatchDeleteAudioResponse>(`/projects/${activeProjectId}/audio:batch-delete`, {
-        method: "POST",
-        body: JSON.stringify({ audio_ids: audioIds }),
-      }),
+    mutationFn: async (audioIds: string[]) => {
+      const chunks = chunkArray(audioIds, BATCH_MUTATION_CHUNK_SIZE);
+      let deletedCount = 0;
+      const deletedIds: string[] = [];
+      if (chunks.length > 1) {
+        setBatchOpProgress({
+          label: "Đang xóa hàng loạt",
+          done: 0,
+          total: audioIds.length,
+        });
+      }
+      try {
+        for (const chunk of chunks) {
+          const res = await apiFetch<BatchDeleteAudioResponse>(
+            `/projects/${activeProjectId}/audio:batch-delete`,
+            {
+              method: "POST",
+              body: JSON.stringify({ audio_ids: chunk }),
+            },
+          );
+          deletedCount += res.deleted_count;
+          deletedIds.push(...(res.deleted_ids ?? []));
+          if (chunks.length > 1) {
+            setBatchOpProgress((prev) =>
+              prev ? { ...prev, done: Math.min(prev.total, prev.done + chunk.length) } : prev,
+            );
+          }
+        }
+      } finally {
+        setBatchOpProgress(null);
+      }
+      return { deleted_count: deletedCount, deleted_ids: deletedIds };
+    },
     onSuccess: async (res) => {
       const deletedSet = new Set(res.deleted_ids ?? []);
+      deletedSet.forEach((id) => selectedFilesCacheRef.current.delete(id));
       setSelectedAudioKeys((prev) => prev.filter((k) => !deletedSet.has(String(k))));
       if (detailAudioId && deletedSet.has(detailAudioId)) setDetailAudioId(null);
       await invalidateAssignmentQueries();
@@ -934,7 +1141,7 @@ export default function FilesAndAssignPage() {
         },
       ),
     onSuccess: async (res) => {
-      await queryClient.invalidateQueries({ queryKey: ["project-audio", activeProjectId] });
+      await invalidateAssignmentQueries();
       const skipMsg =
         res.skipped_count > 0
           ? ` (bỏ qua ${res.skipped_count} file đã có người sửa để bảo vệ nhãn)`
@@ -968,7 +1175,7 @@ export default function FilesAndAssignPage() {
               <span style={{ fontSize: 13 }}>
                 <strong className="mono">{fileKpis.totalSegments}</strong> đoạn cắt{" "}
                 <span style={{ color: "var(--color-text-muted)" }}>
-                  (<span className="mono">{allFiles.length}</span> file)
+                  (<span className="mono">{fileKpis.totalFiles}</span> file)
                 </span>
               </span>
             }
@@ -994,22 +1201,22 @@ export default function FilesAndAssignPage() {
         <Button
           icon={<ReloadOutlined />}
           onClick={() => {
-            audioQuery.refetch();
+            audioPageQuery.refetch();
             membersQuery.refetch();
             if (activeTab === "pool") poolQuery.refetch();
           }}
-          loading={audioQuery.isFetching || poolQuery.isFetching}
+          loading={audioPageQuery.isFetching || poolQuery.isFetching}
         >
           Làm mới
         </Button>
       </div>
 
-      {audioQuery.isError && (
+      {audioPageQuery.isError && (
         <Alert
           type="error"
           showIcon
           message="Chưa kết nối được API"
-          description={(audioQuery.error as Error).message}
+          description={(audioPageQuery.error as Error).message}
         />
       )}
 
@@ -1089,9 +1296,17 @@ export default function FilesAndAssignPage() {
               onDrop={async (e) => {
                 e.preventDefault();
                 setIsDragOver(false);
-                if (audioQuery.isError || Boolean(uploadQueue?.active)) return;
-                const dropped = await extractFilesFromDrop(e.dataTransfer);
-                await uploadMediaBatch(dropped);
+                if (audioPageQuery.isError || Boolean(uploadQueue?.active) || scanningCount !== null) return;
+                setScanningCount(0);
+                try {
+                  const dropped = await extractFilesFromDrop(e.dataTransfer, {
+                    onProgress: (n) => setScanningCount(n),
+                  });
+                  setScanningCount(null);
+                  await uploadMediaBatch(dropped);
+                } finally {
+                  setScanningCount(null);
+                }
               }}
             >
               <InboxOutlined
@@ -1108,20 +1323,34 @@ export default function FilesAndAssignPage() {
                 <Button
                   type="primary"
                   icon={<UploadOutlined />}
-                  disabled={audioQuery.isError || Boolean(uploadQueue?.active)}
+                  disabled={audioPageQuery.isError || Boolean(uploadQueue?.active) || scanningCount !== null}
                   onClick={() => fileInputRef.current?.click()}
                 >
                   Chọn file
                 </Button>
                 <Button
                   icon={<FolderOpenOutlined />}
-                  disabled={audioQuery.isError || Boolean(uploadQueue?.active)}
+                  disabled={audioPageQuery.isError || Boolean(uploadQueue?.active) || scanningCount !== null}
                   onClick={() => folderInputRef.current?.click()}
                 >
                   Chọn thư mục
                 </Button>
               </Space>
             </div>
+
+            {scanningCount !== null && (
+              <Alert
+                type="info"
+                showIcon
+                icon={<LoadingOutlined />}
+                style={{ padding: "6px 12px", fontSize: 12.5 }}
+                message={
+                  <span>
+                    Đang quét thư mục… đã tìm thấy <strong className="mono">{scanningCount}</strong> file
+                  </span>
+                }
+              />
+            )}
 
             {uploadQueue && (() => {
               const retryableCount = uploadQueue.errors.filter((e) => !e.isDuplicate && e.retryItem).length;
@@ -1245,18 +1474,18 @@ export default function FilesAndAssignPage() {
                       percent={Math.round((uploadQueue.done / Math.max(1, uploadQueue.total)) * 100)}
                       status={uploadQueue.paused ? "normal" : "active"}
                       strokeColor="var(--color-primary)"
-                      style={{ marginBottom: uploadQueue.total >= 300 ? 6 : 0 }}
+                      style={{ marginBottom: uploadQueue.total >= 200 ? 6 : 0 }}
                     />
                   )}
 
-                  {uploadQueue.active && uploadQueue.total >= 300 && (
+                  {uploadQueue.active && uploadQueue.total >= 200 && (
                     <Alert
                       type="info"
                       showIcon
                       style={{ marginTop: 4, padding: "4px 10px", fontSize: 12 }}
                       message={
                         <span>
-                          Thư mục lớn (<strong className="mono">{uploadQueue.total}</strong> file): hàng đợi vẫn chạy ổn định (luồng {UPLOAD_CONCURRENCY}). Nếu file rất nặng, bạn có thể dùng{" "}
+                          Đợt tải lớn (<strong className="mono">{uploadQueue.total}</strong> file): hàng đợi tự điều chỉnh luồng ({uploadQueue.activeConcurrency}/{MAX_UPLOAD_CONCURRENCY}) và xả RAM theo từng file. Với dữ liệu rất nặng, bạn cũng có thể dùng{" "}
                           <Button
                             type="link"
                             size="small"
@@ -1585,37 +1814,58 @@ export default function FilesAndAssignPage() {
             items={[
               {
                 key: "by-file",
-                label: `Theo file (${allFiles.length} file · ${fileKpis.totalSegments}đ)`,
+                label: `Theo file (${fileKpis.totalFiles} file · ${fileKpis.totalSegments}đ)`,
                 children: (() => {
                   const fileColumns = [
                     {
                       title: "STT",
                       key: "stt",
-                      width: 52,
-                      render: (_: unknown, row: AudioFileDetail) => (
+                      width: 60,
+                      render: (_: unknown, _row: AudioFileDetail, idx: number) => (
                         <span
                           className="mono"
                           style={{ fontSize: 12, color: "var(--color-text-muted)", fontWeight: 600 }}
                         >
-                          {audioIndexMap.get(row.id) ?? "—"}
+                          {(filePage - 1) * filePageSize + idx + 1}
                         </span>
                       ),
                     },
                     {
                       title: "File",
                       key: "file",
-                      width: 215,
+                      width: 230,
                       render: (_: unknown, row: AudioFileDetail) => (
-                        <div style={{ minWidth: 165 }}>
+                        <div style={{ minWidth: 170 }}>
                           <div
-                            className="mono"
                             style={{
-                              fontWeight: 600,
-                              fontSize: 13,
-                              wordBreak: "break-word",
+                              display: "flex",
+                              alignItems: "center",
+                              flexWrap: "wrap",
+                              gap: 4,
                             }}
                           >
-                            {row.name}
+                            <span
+                              className="mono"
+                              style={{
+                                fontWeight: 600,
+                                fontSize: 13,
+                                wordBreak: "break-word",
+                              }}
+                            >
+                              {row.name}
+                            </span>
+                            {folderFilter === "all" && row.folder_name && (
+                              <Tag
+                                icon={<FolderOutlined />}
+                                style={{ marginInlineEnd: 0, fontSize: 11, cursor: "pointer" }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setFolderFilter(row.folder_name as string);
+                                }}
+                              >
+                                {row.folder_name}
+                              </Tag>
+                            )}
                           </div>
                           <div
                             style={{
@@ -1716,83 +1966,127 @@ export default function FilesAndAssignPage() {
                   ];
 
                   const selectedKeySet = new Set(selectedAudioKeys.map(String));
-
-                  const renderFileTable = (rows: AudioFileDetail[], paginate: boolean) => {
-                    const selectedInRows = rows.filter((r) => selectedKeySet.has(r.id)).length;
-                    const allInRowsChecked = rows.length > 0 && selectedInRows === rows.length;
-                    const someInRowsChecked = selectedInRows > 0 && !allInRowsChecked;
-                    return (
-                    <Table<AudioFileDetail>
-                      size="middle"
-                      loading={audioQuery.isLoading}
-                      rowKey="id"
-                      dataSource={rows}
-                      scroll={{ x: 880 }}
-                      pagination={
-                        paginate
-                          ? {
-                              pageSize: 15,
-                              showSizeChanger: true,
-                              pageSizeOptions: [15, 30, 50],
-                              showTotal: (t, range) => `${range[0]}–${range[1]} / ${t} file`,
-                            }
-                          : false
-                      }
-                      rowSelection={{
-                        type: "checkbox",
-                        preserveSelectedRowKeys: true,
-                        selectedRowKeys: selectedAudioKeys,
-                        columnTitle: (
-                          <Tooltip title={`Chọn tất cả ${rows.length} file (mọi trang)`}>
-                            <Checkbox
-                              checked={allInRowsChecked}
-                              indeterminate={someInRowsChecked}
-                              aria-label="Chọn tất cả file trên mọi trang"
-                              onChange={(e) => toggleGroupSelection(rows, e.target.checked)}
-                            />
-                          </Tooltip>
-                        ),
-                        onSelect: (record, selected) => {
-                          setSelectedAudioKeys((prev) => {
-                            if (selected) {
-                              const set = new Set(prev.map(String));
-                              set.add(record.id);
-                              return Array.from(set);
-                            }
-                            return prev.filter((k) => String(k) !== record.id);
-                          });
-                        },
-                      }}
-                      expandable={{
-                        expandedRowKeys: expandedAudioKeys,
-                        onExpandedRowsChange: (keys) => setExpandedAudioKeys([...keys]),
-                        rowExpandable: (record) => (record.segment_count ?? 0) > 0,
-                        expandedRowRender: (record) => (
-                          <FileSegmentsExpandPanel
-                            audioId={record.id}
-                            selectedAssigneeIds={selectedAssigneeIds}
-                            selectedAssigneeSummary={selectedAssigneeSummary}
-                            assigning={assignSegmentsMutation.isPending}
-                            onAssignSegments={(segmentIds, assigneeIds) =>
-                              assignSegmentsMutation.mutate({
-                                segment_ids: segmentIds,
-                                assignee_ids: assigneeIds,
-                                due_at: dueAtIso,
-                              })
-                            }
-                          />
-                        ),
-                      }}
-                      locale={{
-                        emptyText: "Chưa có file nào khớp bộ lọc. Kéo thả file hoặc thư mục ở khung Thêm file.",
-                      }}
-                      columns={fileColumns}
-                    />
-                    );
-                  };
+                  const allVisibleSelected =
+                    pageTotal > 0 &&
+                    selectedAudioKeys.length >= pageTotal &&
+                    pageItems.every((r) => selectedKeySet.has(r.id));
+                  const someSelected = selectedAudioKeys.length > 0 && !allVisibleSelected;
+                  const activeFolderIsNamed =
+                    folderFilter !== "all" && folderFilter !== "__ungrouped__";
 
                   return (
                     <Space direction="vertical" size={12} style={{ width: "100%" }}>
+                      {/* Folder filter & management bar (scales cleanly for any folder count) */}
+                      {namedFolders.length > 0 && (
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: 8,
+                            padding: "6px 10px",
+                            background: "#F8FAFC",
+                            border: "1px solid var(--color-border)",
+                            borderRadius: "var(--radius-sm)",
+                          }}
+                        >
+                          <Space wrap size={6}>
+                            <FolderOutlined style={{ color: "var(--color-primary)" }} />
+                            {namedFolders.length <= MAX_INLINE_FOLDER_PILLS ? (
+                              <>
+                                <Button
+                                  size="small"
+                                  type={folderFilter === "all" ? "primary" : "default"}
+                                  onClick={() => setFolderFilter("all")}
+                                >
+                                  Tất cả ({fileKpis.totalFiles})
+                                </Button>
+                                {namedFolders.map((f) => {
+                                  const fname = f.name as string;
+                                  return (
+                                    <Button
+                                      key={fname}
+                                      size="small"
+                                      type={folderFilter === fname ? "primary" : "default"}
+                                      onClick={() => setFolderFilter(fname)}
+                                    >
+                                      {fname} ({f.file_count} · {f.segment_count}đ)
+                                    </Button>
+                                  );
+                                })}
+                                {ungroupedSummary && (
+                                  <Button
+                                    size="small"
+                                    type={folderFilter === "__ungrouped__" ? "primary" : "default"}
+                                    onClick={() => setFolderFilter("__ungrouped__")}
+                                  >
+                                    Chưa phân nhóm ({ungroupedSummary.file_count})
+                                  </Button>
+                                )}
+                              </>
+                            ) : (
+                              <Select
+                                showSearch
+                                size="small"
+                                aria-label="Lọc theo thư mục"
+                                value={folderFilter}
+                                onChange={setFolderFilter}
+                                style={{ minWidth: 260 }}
+                                optionFilterProp="label"
+                                options={[
+                                  {
+                                    value: "all",
+                                    label: `Tất cả thư mục (${fileKpis.totalFiles} file)`,
+                                  },
+                                  ...namedFolders.map((f) => ({
+                                    value: f.name as string,
+                                    label: `${f.name} (${f.file_count} file · ${f.segment_count}đ)`,
+                                  })),
+                                  ...(ungroupedSummary
+                                    ? [
+                                        {
+                                          value: "__ungrouped__",
+                                          label: `Chưa phân nhóm (${ungroupedSummary.file_count} file)`,
+                                        },
+                                      ]
+                                    : []),
+                                ]}
+                              />
+                            )}
+                          </Space>
+
+                          {activeFolderIsNamed && (
+                            <Space size={4}>
+                              <Button
+                                size="small"
+                                icon={<EditOutlined />}
+                                onClick={() => {
+                                  setRenameTargetFolder(folderFilter);
+                                  setRenameFolderName(folderFilter);
+                                }}
+                              >
+                                Đổi tên
+                              </Button>
+                              <Popconfirm
+                                title={`Gỡ nhóm "${folderFilter}"?`}
+                                description="Các file bên trong được chuyển ra ngoài, không bị xóa."
+                                okText="Gỡ nhóm"
+                                cancelText="Hủy"
+                                onConfirm={() =>
+                                  renameFolderMutation.mutate({
+                                    old_name: folderFilter,
+                                    new_name: null,
+                                  })
+                                }
+                              >
+                                <Button size="small">Gỡ nhóm</Button>
+                              </Popconfirm>
+                            </Space>
+                          )}
+                        </div>
+                      )}
+
                       <div
                         style={{
                           display: "flex",
@@ -1807,9 +2101,9 @@ export default function FilesAndAssignPage() {
                             value={statusFilter}
                             onChange={(v) => setStatusFilter(v as typeof statusFilter)}
                             options={[
-                              { label: `Tất cả (${allFiles.length})`, value: "all" },
+                              { label: `Tất cả (${fileKpis.totalFiles})`, value: "all" },
                               { label: `Đang chạy (${fileKpis.pendingFiles})`, value: "pending" },
-                              { label: "Chưa giao hết", value: "unassigned" },
+                              { label: `Chưa giao (${fileKpis.unassignedFiles})`, value: "unassigned" },
                               { label: `Đã giao (${fileKpis.assignedFiles})`, value: "assigned" },
                               { label: `Lỗi (${fileKpis.failedFiles})`, value: "failed" },
                             ]}
@@ -1840,43 +2134,60 @@ export default function FilesAndAssignPage() {
                           <Button
                             size="small"
                             icon={<FolderAddOutlined />}
-                            disabled={orderedVisibleFiles.length === 0}
+                            disabled={fileKpis.totalFiles === 0}
                             onClick={openGroupFolderModal}
                           >
                             Gộp thư mục
                           </Button>
                           <Button
                             size="small"
-                            disabled={orderedVisibleFiles.length === 0}
-                            onClick={() => {
-                              const allSelected =
-                                orderedVisibleFiles.length > 0 &&
-                                orderedVisibleFiles.every((f) => selectedKeySet.has(f.id));
-                              if (allSelected) {
-                                setSelectedAudioKeys([]);
-                              } else {
-                                setSelectedAudioKeys(orderedVisibleFiles.map((f) => f.id));
-                              }
-                            }}
+                            loading={selectingAllIds}
+                            disabled={pageTotal === 0}
+                            onClick={() => void handleSelectAllMatchingFiles()}
                           >
-                            {orderedVisibleFiles.length > 0 &&
-                            orderedVisibleFiles.every((f) => selectedKeySet.has(f.id))
+                            {allVisibleSelected
                               ? `Bỏ chọn (${selectedAudioKeys.length})`
-                              : `Chọn tất cả (${orderedVisibleFiles.length})`}
+                              : `Chọn tất cả (${pageTotal})`}
                           </Button>
-                          {selectedAudioKeys.length > 0 &&
-                            !orderedVisibleFiles.every((f) => selectedKeySet.has(f.id)) && (
-                              <Button
-                                size="small"
-                                type="link"
-                                style={{ paddingInline: 4 }}
-                                onClick={() => setSelectedAudioKeys([])}
-                              >
-                                Bỏ chọn ({selectedAudioKeys.length})
-                              </Button>
-                            )}
+                          {selectedAudioKeys.length > 0 && !allVisibleSelected && (
+                            <Button
+                              size="small"
+                              type="link"
+                              style={{ paddingInline: 4 }}
+                              onClick={() => setSelectedAudioKeys([])}
+                            >
+                              Bỏ chọn ({selectedAudioKeys.length})
+                            </Button>
+                          )}
                         </Space>
                       </div>
+
+                      {batchOpProgress && (
+                        <div
+                          style={{
+                            padding: "8px 12px",
+                            background: "#F0F9FF",
+                            border: "1px solid #BAE6FD",
+                            borderRadius: "var(--radius-sm)",
+                          }}
+                        >
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>
+                            <LoadingOutlined style={{ marginRight: 6 }} />
+                            {batchOpProgress.label}:{" "}
+                            <strong className="mono">
+                              {batchOpProgress.done}/{batchOpProgress.total}
+                            </strong>{" "}
+                            file (lô {BATCH_MUTATION_CHUNK_SIZE})
+                          </div>
+                          <Progress
+                            size="small"
+                            percent={Math.round(
+                              (batchOpProgress.done / Math.max(1, batchOpProgress.total)) * 100,
+                            )}
+                            style={{ marginBottom: 0 }}
+                          />
+                        </div>
+                      )}
 
                       {selectedAudioKeys.length > 0 && (
                         <div
@@ -1931,137 +2242,83 @@ export default function FilesAndAssignPage() {
                         </div>
                       )}
 
-                      {!hasAnyFolder ? (
-                        renderFileTable(orderedVisibleFiles, true)
-                      ) : (
-                        <Space direction="vertical" size={10} style={{ width: "100%" }}>
-                          {folderGroups.map((group) => {
-                            const collapsed = Boolean(collapsedFolders[group.name]);
-                            const selectedInGroup = group.files.filter((f) =>
-                              selectedKeySet.has(f.id),
-                            ).length;
-                            const allChecked =
-                              group.files.length > 0 && selectedInGroup === group.files.length;
-                            const indeterminate = selectedInGroup > 0 && !allChecked;
-                            return (
-                              <div key={group.name} className="folder-group">
-                                <div
-                                  className={
-                                    collapsed
-                                      ? "folder-group-header folder-group-header--collapsed"
-                                      : "folder-group-header"
-                                  }
-                                >
-                                  <Space size={8} wrap>
-                                    <Checkbox
-                                      checked={allChecked}
-                                      indeterminate={indeterminate}
-                                      aria-label={`Chọn toàn bộ thư mục ${group.name}`}
-                                      onChange={(e) =>
-                                        toggleGroupSelection(group.files, e.target.checked)
-                                      }
-                                    />
-                                    <button
-                                      type="button"
-                                      className="folder-group-toggle"
-                                      onClick={() =>
-                                        setCollapsedFolders((prev) => ({
-                                          ...prev,
-                                          [group.name]: !prev[group.name],
-                                        }))
-                                      }
-                                    >
-                                      {collapsed ? <RightOutlined /> : <DownOutlined />}
-                                      <FolderOutlined style={{ color: "var(--color-primary)" }} />
-                                      <span>{group.name}</span>
-                                    </button>
-                                    <Tag style={{ marginInlineEnd: 0 }}>
-                                      <span className="mono">{group.files.length}</span> file ·{" "}
-                                      <span className="mono">{group.segmentCount}</span> đoạn
-                                    </Tag>
-                                  </Space>
-                                  <Space size={4}>
-                                    <Button
-                                      size="small"
-                                      icon={<EditOutlined />}
-                                      onClick={() => {
-                                        setRenameTargetFolder(group.name);
-                                        setRenameFolderName(group.name);
-                                      }}
-                                    >
-                                      Đổi tên
-                                    </Button>
-                                    <Popconfirm
-                                      title={`Gỡ nhóm "${group.name}"?`}
-                                      description="Các file bên trong được chuyển ra ngoài, không bị xóa."
-                                      okText="Gỡ nhóm"
-                                      cancelText="Hủy"
-                                      onConfirm={() =>
-                                        renameFolderMutation.mutate({
-                                          old_name: group.name,
-                                          new_name: null,
-                                        })
-                                      }
-                                    >
-                                      <Button size="small">Gỡ nhóm</Button>
-                                    </Popconfirm>
-                                  </Space>
-                                </div>
-                                {!collapsed && renderFileTable(group.files, true)}
-                              </div>
-                            );
-                          })}
-
-                          {ungroupedFiles.length > 0 && (() => {
-                            const collapsed = Boolean(collapsedFolders["__ungrouped__"]);
-                            const selectedInGroup = ungroupedFiles.filter((f) =>
-                              selectedKeySet.has(f.id),
-                            ).length;
-                            const allChecked = selectedInGroup === ungroupedFiles.length;
-                            const indeterminate = selectedInGroup > 0 && !allChecked;
-                            return (
-                              <div className="folder-group">
-                                <div
-                                  className={
-                                    collapsed
-                                      ? "folder-group-header folder-group-header--collapsed"
-                                      : "folder-group-header"
-                                  }
-                                >
-                                  <Space size={8} wrap>
-                                    <Checkbox
-                                      checked={allChecked}
-                                      indeterminate={indeterminate}
-                                      aria-label="Chọn toàn bộ file chưa phân nhóm"
-                                      onChange={(e) =>
-                                        toggleGroupSelection(ungroupedFiles, e.target.checked)
-                                      }
-                                    />
-                                    <button
-                                      type="button"
-                                      className="folder-group-toggle"
-                                      onClick={() =>
-                                        setCollapsedFolders((prev) => ({
-                                          ...prev,
-                                          __ungrouped__: !prev.__ungrouped__,
-                                        }))
-                                      }
-                                    >
-                                      {collapsed ? <RightOutlined /> : <DownOutlined />}
-                                      <FolderOpenOutlined style={{ color: "var(--color-text-muted)" }} />
-                                      <span>Chưa phân nhóm</span>
-                                    </button>
-                                    <Tag style={{ marginInlineEnd: 0 }}>
-                                      <span className="mono">{ungroupedFiles.length}</span> file
-                                    </Tag>
-                                  </Space>
-                                </div>
-                                {!collapsed && renderFileTable(ungroupedFiles, true)}
-                              </div>
-                            );
-                          })()}
-                        </Space>
-                      )}
+                      <Table<AudioFileDetail>
+                        size="middle"
+                        loading={audioPageQuery.isLoading || audioPageQuery.isFetching}
+                        rowKey="id"
+                        dataSource={pageItems}
+                        scroll={{ x: 880 }}
+                        pagination={{
+                          current: filePage,
+                          pageSize: filePageSize,
+                          total: pageTotal,
+                          showSizeChanger: true,
+                          pageSizeOptions: [15, 30, 50],
+                          onChange: (nextPage, nextSize) => {
+                            if (nextSize !== filePageSize) {
+                              setFilePageSize(nextSize);
+                              setFilePage(1);
+                            } else {
+                              setFilePage(nextPage);
+                            }
+                          },
+                          showTotal: (t, range) => `${range[0]}–${range[1]} / ${t} file`,
+                        }}
+                        rowSelection={{
+                          type: "checkbox",
+                          preserveSelectedRowKeys: true,
+                          selectedRowKeys: selectedAudioKeys,
+                          columnTitle: (
+                            <Tooltip title={`Chọn tất cả ${pageTotal} file (mọi trang)`}>
+                              <Checkbox
+                                checked={allVisibleSelected}
+                                indeterminate={someSelected}
+                                disabled={selectingAllIds || pageTotal === 0}
+                                aria-label="Chọn tất cả file trên mọi trang"
+                                onChange={(e) =>
+                                  void handleSelectAllMatchingFiles(e.target.checked)
+                                }
+                              />
+                            </Tooltip>
+                          ),
+                          onSelect: (record, selected) => {
+                            selectedFilesCacheRef.current.set(record.id, record);
+                            setSelectedAudioKeys((prev) => {
+                              if (selected) {
+                                const set = new Set(prev.map(String));
+                                set.add(record.id);
+                                return Array.from(set);
+                              }
+                              return prev.filter((k) => String(k) !== record.id);
+                            });
+                          },
+                        }}
+                        expandable={{
+                          expandedRowKeys: expandedAudioKeys,
+                          onExpandedRowsChange: (keys) => setExpandedAudioKeys([...keys]),
+                          rowExpandable: (record) => (record.segment_count ?? 0) > 0,
+                          expandedRowRender: (record) => (
+                            <FileSegmentsExpandPanel
+                              audioId={record.id}
+                              selectedAssigneeIds={selectedAssigneeIds}
+                              selectedAssigneeSummary={selectedAssigneeSummary}
+                              assigning={assignSegmentsMutation.isPending}
+                              onAssignSegments={(segmentIds, assigneeIds) =>
+                                assignSegmentsMutation.mutate({
+                                  segment_ids: segmentIds,
+                                  assignee_ids: assigneeIds,
+                                  due_at: dueAtIso,
+                                })
+                              }
+                            />
+                          ),
+                        }}
+                        locale={{
+                          emptyText:
+                            "Chưa có file nào khớp bộ lọc. Kéo thả file hoặc thư mục ở khung Thêm file.",
+                        }}
+                        columns={fileColumns}
+                      />
                     </Space>
                   );
                 })(),
@@ -2093,7 +2350,7 @@ export default function FilesAndAssignPage() {
                           optionFilterProp="label"
                           options={[
                             { value: "all", label: "Tất cả file" },
-                            ...allFiles.map((f) => ({
+                            ...pageItems.map((f) => ({
                               value: f.id,
                               label: `${f.name} (${f.segment_count ?? 0}đ)`,
                             })),
@@ -2455,17 +2712,19 @@ export default function FilesAndAssignPage() {
 
           <div>
             <Typography.Text strong style={{ fontSize: 12.5, display: "block", marginBottom: 4 }}>
-              Chọn nhanh theo khoảng STT (1–{orderedVisibleFiles.length})
+              Chọn nhanh theo khoảng STT (1–{modalPageQuery.data?.total ?? fileKpis.totalFiles})
             </Typography.Text>
             <Space.Compact style={{ width: "100%" }}>
               <Input
                 aria-label="Nhập khoảng STT muốn gộp"
-                placeholder="Ví dụ: 1-5, 8, 12-15"
+                placeholder="Ví dụ: 1-50, 80, 120-300"
                 value={modalIndexInput}
                 onChange={(e) => setModalIndexInput(e.target.value)}
-                onPressEnter={applyModalIndexSelection}
+                onPressEnter={() => void applyModalIndexSelection()}
               />
-              <Button onClick={applyModalIndexSelection}>Chọn theo STT</Button>
+              <Button loading={modalBusy} onClick={() => void applyModalIndexSelection()}>
+                Chọn theo STT
+              </Button>
             </Space.Compact>
           </div>
 
@@ -2496,12 +2755,11 @@ export default function FilesAndAssignPage() {
                 <Button
                   size="small"
                   type="link"
+                  loading={modalBusy}
                   style={{ paddingInline: 4 }}
-                  onClick={() =>
-                    setModalSelectedIds(orderedVisibleFiles.map((f) => f.id))
-                  }
+                  onClick={() => void handleModalSelectAll()}
                 >
-                  Chọn tất cả ({orderedVisibleFiles.length})
+                  Chọn tất cả ({modalPageQuery.data?.total ?? fileKpis.totalFiles})
                 </Button>
                 {modalSelectedIds.length > 0 && (
                   <Button
@@ -2516,24 +2774,13 @@ export default function FilesAndAssignPage() {
               </Space>
               <Tag color={modalSelectedIds.length > 0 ? "cyan" : "default"} style={{ marginInlineEnd: 0 }}>
                 Đã chọn <span className="mono">{modalSelectedIds.length}</span>/
-                <span className="mono">{orderedVisibleFiles.length}</span> file
+                <span className="mono">{modalPageQuery.data?.total ?? fileKpis.totalFiles}</span> file
               </Tag>
             </div>
 
             {(() => {
-              const mq = modalSearch.trim().toLowerCase();
-              const list = orderedVisibleFiles.filter(
-                (f) =>
-                  !mq ||
-                  f.name.toLowerCase().includes(mq) ||
-                  (f.folder_name ?? "").toLowerCase().includes(mq),
-              );
-              const totalPages = Math.max(1, Math.ceil(list.length / MODAL_PAGE_SIZE));
-              const safePage = Math.min(modalPage, totalPages);
-              const pageItems = list.slice(
-                (safePage - 1) * MODAL_PAGE_SIZE,
-                safePage * MODAL_PAGE_SIZE,
-              );
+              const list = modalPageQuery.data?.items ?? [];
+              const totalMatching = modalPageQuery.data?.total ?? 0;
               const modalSet = new Set(modalSelectedIds);
 
               return (
@@ -2547,14 +2794,19 @@ export default function FilesAndAssignPage() {
                       background: "#FFFFFF",
                     }}
                   >
-                    {list.length === 0 ? (
+                    {modalPageQuery.isLoading ? (
+                      <div style={{ padding: 16, textAlign: "center", color: "var(--color-text-muted)", fontSize: 12.5 }}>
+                        <LoadingOutlined style={{ marginRight: 6 }} />
+                        Đang tải danh sách file…
+                      </div>
+                    ) : list.length === 0 ? (
                       <div style={{ padding: 16, textAlign: "center", color: "var(--color-text-muted)", fontSize: 12.5 }}>
                         Không có file nào khớp tìm kiếm.
                       </div>
                     ) : (
-                      pageItems.map((f) => {
+                      list.map((f, idx) => {
                         const checked = modalSet.has(f.id);
-                        const stt = audioIndexMap.get(f.id) ?? 0;
+                        const stt = (modalPage - 1) * MODAL_PAGE_SIZE + idx + 1;
                         return (
                           <div
                             key={f.id}
@@ -2583,7 +2835,7 @@ export default function FilesAndAssignPage() {
                                 style={{
                                   fontSize: 12,
                                   color: "var(--color-text-muted)",
-                                  minWidth: 26,
+                                  minWidth: 32,
                                 }}
                               >
                                 #{stt}
@@ -2620,13 +2872,13 @@ export default function FilesAndAssignPage() {
                       })
                     )}
                   </div>
-                  {list.length > MODAL_PAGE_SIZE && (
+                  {totalMatching > MODAL_PAGE_SIZE && (
                     <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
                       <Pagination
                         size="small"
-                        current={safePage}
+                        current={modalPage}
                         pageSize={MODAL_PAGE_SIZE}
-                        total={list.length}
+                        total={totalMatching}
                         showSizeChanger={false}
                         showTotal={(t, range) => `${range[0]}–${range[1]} / ${t} file`}
                         onChange={(p) => setModalPage(p)}

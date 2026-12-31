@@ -45,6 +45,7 @@ from voice_api.db.session import get_db
 from voice_api.services.ingest import (
     AudioFileDetailResponse,
     IngestService,
+    _chunked,
     classify_audio_segments_done,
 )
 from voice_api.services.storage import MinioStorageService, get_storage_service
@@ -1015,15 +1016,20 @@ def assign_split_audio(
     audio_ids = list(dict.fromkeys(body.audio_ids))
     assignee_ids = list(dict.fromkeys(uid for uid in body.assignee_ids if uid))
 
-    audios = (
-        db.execute(
-            select(AudioFile)
-            .where(AudioFile.project_id == project_id, AudioFile.id.in_(audio_ids))
-            .order_by(AudioFile.created_at.asc(), AudioFile.id.asc())
+    audios: list[AudioFile] = []
+    for chunk in _chunked(audio_ids):
+        audios.extend(
+            db.execute(
+                select(AudioFile).where(
+                    AudioFile.project_id == project_id,
+                    AudioFile.id.in_(chunk),
+                )
+            )
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
-    )
+    epoch_sort = datetime.min.replace(tzinfo=UTC)
+    audios.sort(key=lambda a: (ensure_utc(a.created_at) or epoch_sort, a.id))
     if not audios:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1087,19 +1093,20 @@ def assign_split_audio(
             preserved_done_segments=len(done_seg_ids),
             moved_segments=0,
             per_assignee=[],
-            files=[svc._to_detail_response(a) for a in audios],
+            files=svc._to_detail_responses(audios),
         )
 
     # Load all existing annotate tasks across target files (chronological).
-    existing_tasks = (
-        db.execute(
-            select(Task)
-            .where(Task.audio_id.in_(target_audio_ids), Task.type == "annotate")
-            .order_by(Task.created_at.asc(), Task.id.asc())
+    existing_tasks: list[Task] = []
+    for chunk in _chunked(target_audio_ids):
+        existing_tasks.extend(
+            db.execute(
+                select(Task).where(Task.audio_id.in_(chunk), Task.type == "annotate")
+            )
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
-    )
+    existing_tasks.sort(key=lambda t: (ensure_utc(t.created_at) or epoch_sort, t.id))
     existing_owner_order: list[str] = []
     owner_of_seg: dict[str, str] = {}
     audio_order: dict[str, int] = {a.id: i for i, a in enumerate(audios)}
@@ -1227,7 +1234,7 @@ def assign_split_audio(
                     file_count=len(audios),
                 )
             ],
-            files=[svc._to_detail_response(a) for a in audios],
+            files=svc._to_detail_responses(audios),
         )
 
     # Determine participants: rebalance keeps active existing owners; replace uses only selected.
@@ -1403,7 +1410,7 @@ def assign_split_audio(
             )
             for uid in participants
         ],
-        files=[svc._to_detail_response(a) for a in audios],
+        files=svc._to_detail_responses(audios),
     )
 
 
@@ -1443,15 +1450,19 @@ def assign_segments(
             )
         target_users[uid] = target
 
-    matched_rows = db.execute(
-        select(Segment, AudioFile)
-        .join(AudioFile, AudioFile.id == Segment.audio_id)
-        .where(
-            AudioFile.project_id == project_id,
-            Segment.superseded.is_(False),
-            Segment.id.in_(req_seg_ids),
+    matched_rows: list[Any] = []
+    for chunk in _chunked(req_seg_ids):
+        matched_rows.extend(
+            db.execute(
+                select(Segment, AudioFile)
+                .join(AudioFile, AudioFile.id == Segment.audio_id)
+                .where(
+                    AudioFile.project_id == project_id,
+                    Segment.superseded.is_(False),
+                    Segment.id.in_(chunk),
+                )
+            ).all()
         )
-    ).all()
     if not matched_rows:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1476,15 +1487,16 @@ def assign_segments(
             seg_order[s.id] = (a_idx, s_idx, s.id)
 
     # Load existing annotate tasks and expand legacy segment_ids=[] into explicit ownership.
-    existing_tasks = (
-        db.execute(
-            select(Task)
-            .where(Task.audio_id.in_(affected_audio_ids), Task.type == "annotate")
-            .order_by(Task.created_at.asc(), Task.id.asc())
+    existing_tasks = []
+    for chunk in _chunked(affected_audio_ids):
+        existing_tasks.extend(
+            db.execute(
+                select(Task).where(Task.audio_id.in_(chunk), Task.type == "annotate")
+            )
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
-    )
+    existing_tasks.sort(key=lambda t: (ensure_utc(t.created_at) or epoch, t.id))
     tasks_by_audio: dict[str, list[Task]] = {aid: [] for aid in affected_audio_ids}
     owner_of_seg: dict[str, str] = {}
     for t in existing_tasks:

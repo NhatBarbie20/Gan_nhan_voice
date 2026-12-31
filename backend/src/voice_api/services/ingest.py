@@ -12,7 +12,7 @@ from typing import Any, BinaryIO, Literal, TypeVar
 from urllib.parse import unquote_plus
 
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, or_, select
+from sqlalchemy import case, delete, func, or_, select
 from sqlalchemy.orm import Session
 from vn_voice_shared.contracts import classify_media_kind, is_supported_media
 
@@ -211,6 +211,43 @@ class AudioFileDetailResponse(BaseModel):
     segment_count: int = 0
     artifacts: list[AudioArtifact] = Field(default_factory=list)
     jobs: list[PipelineJobStatus] = Field(default_factory=list)
+
+
+class AudioFileIdsResponse(BaseModel):
+    project_id: str
+    total: int = 0
+    audio_ids: list[str] = Field(default_factory=list)
+
+
+class AudioFolderSummary(BaseModel):
+    name: str | None = None
+    file_count: int = 0
+    segment_count: int = 0
+    pending_count: int = 0
+    failed_count: int = 0
+
+
+class AudioPageKpis(BaseModel):
+    total_files: int = 0
+    pending_files: int = 0
+    failed_files: int = 0
+    assigned_files: int = 0
+    unassigned_files: int = 0
+    total_segments: int = 0
+    done_segments: int = 0
+    unassigned_segments: int = 0
+    assigned_todo_segments: int = 0
+    has_active_jobs: bool = False
+
+
+class AudioFilePageResponse(BaseModel):
+    project_id: str
+    total: int = 0
+    offset: int = 0
+    limit: int = 15
+    kpis: AudioPageKpis = Field(default_factory=AudioPageKpis)
+    folders: list[AudioFolderSummary] = Field(default_factory=list)
+    items: list[AudioFileDetailResponse] = Field(default_factory=list)
 
 
 class SegmentDetailResponse(BaseModel):
@@ -1159,6 +1196,335 @@ class IngestService:
             }
             for sp in rows
         ]
+
+    def _build_audio_filter_stmt(
+        self,
+        project_id: str,
+        *,
+        folder_name: str | None = None,
+        status_filter: str = "all",
+        q: str | None = None,
+        assignee_id: str | None = None,
+    ):
+        stmt = select(AudioFile).where(AudioFile.project_id == project_id)
+        if assignee_id is not None:
+            my_task_exists = (
+                select(Task.id)
+                .where(
+                    Task.audio_id == AudioFile.id,
+                    Task.type == "annotate",
+                    Task.assignee_id == assignee_id,
+                )
+                .exists()
+            )
+            stmt = stmt.where(or_(AudioFile.assignee_id == assignee_id, my_task_exists))
+
+        if folder_name == "__ungrouped__":
+            stmt = stmt.where(AudioFile.folder_name.is_(None))
+        elif folder_name and folder_name != "all":
+            stmt = stmt.where(AudioFile.folder_name == folder_name)
+
+        q_clean = (q or "").strip()
+        if q_clean:
+            pattern = f"%{q_clean}%"
+            stmt = stmt.where(
+                or_(
+                    AudioFile.name.ilike(pattern),
+                    AudioFile.folder_name.ilike(pattern),
+                )
+            )
+
+        has_any_task = (
+            select(Task.id)
+            .where(Task.audio_id == AudioFile.id, Task.type == "annotate")
+            .exists()
+        )
+        is_assigned_expr = or_(AudioFile.assignee_id.is_not(None), has_any_task)
+        if status_filter == "pending":
+            stmt = stmt.where(AudioFile.status == "pending")
+        elif status_filter == "failed":
+            stmt = stmt.where(AudioFile.status == "failed")
+        elif status_filter == "assigned":
+            stmt = stmt.where(is_assigned_expr)
+        elif status_filter == "unassigned":
+            stmt = stmt.where(~is_assigned_expr)
+        return stmt
+
+    def list_project_audio_ids(
+        self,
+        project_id: str,
+        *,
+        folder_name: str | None = None,
+        status_filter: str = "all",
+        q: str | None = None,
+        assignee_id: str | None = None,
+    ) -> AudioFileIdsResponse:
+        self._require_project(project_id)
+        filtered = self._build_audio_filter_stmt(
+            project_id,
+            folder_name=folder_name,
+            status_filter=status_filter,
+            q=q,
+            assignee_id=assignee_id,
+        )
+        sub = filtered.subquery()
+        ids = (
+            self.db.execute(
+                select(sub.c.id).order_by(sub.c.created_at.desc(), sub.c.id.asc())
+            )
+            .scalars()
+            .all()
+        )
+        return AudioFileIdsResponse(project_id=project_id, total=len(ids), audio_ids=list(ids))
+
+    def list_project_audio_page(
+        self,
+        project_id: str,
+        *,
+        folder_name: str | None = None,
+        status_filter: str = "all",
+        q: str | None = None,
+        limit: int = 15,
+        offset: int = 0,
+        assignee_id: str | None = None,
+    ) -> AudioFilePageResponse:
+        """Server-side paginated listing with SQL-aggregated KPIs and folder counts."""
+        self._require_project(project_id)
+        base_stmt = self._build_audio_filter_stmt(
+            project_id,
+            folder_name=None,
+            status_filter="all",
+            q=None,
+            assignee_id=assignee_id,
+        )
+        base_sub = base_stmt.subquery()
+
+        # 1. Per-folder file / pending / failed aggregates + global file KPIs
+        folder_rows = self.db.execute(
+            select(
+                base_sub.c.folder_name,
+                func.count(base_sub.c.id),
+                func.sum(case((base_sub.c.status == "pending", 1), else_=0)),
+                func.sum(case((base_sub.c.status == "failed", 1), else_=0)),
+            ).group_by(base_sub.c.folder_name)
+        ).all()
+
+        folder_map: dict[str | None, AudioFolderSummary] = {}
+        total_files = 0
+        pending_files = 0
+        failed_files = 0
+        for fname, fcnt, pcnt, errcnt in folder_rows:
+            fc = int(fcnt or 0)
+            pc = int(pcnt or 0)
+            ec = int(errcnt or 0)
+            total_files += fc
+            pending_files += pc
+            failed_files += ec
+            folder_map[fname] = AudioFolderSummary(
+                name=fname,
+                file_count=fc,
+                segment_count=0,
+                pending_count=pc,
+                failed_count=ec,
+            )
+
+        # 2. Per-folder segment counts + total segments
+        seg_rows = self.db.execute(
+            select(
+                base_sub.c.folder_name,
+                func.count(Segment.id),
+            )
+            .join(Segment, Segment.audio_id == base_sub.c.id)
+            .where(Segment.superseded.is_(False))
+            .group_by(base_sub.c.folder_name)
+        ).all()
+        total_segments = 0
+        for fname, scnt in seg_rows:
+            sc = int(scnt or 0)
+            total_segments += sc
+            summary = folder_map.get(fname)
+            if summary is not None:
+                summary.segment_count = sc
+
+        # Sort named folders alphabetically (vi-friendly casefold), ungrouped last
+        named_folders = sorted(
+            (v for k, v in folder_map.items() if k is not None),
+            key=lambda s: (s.name or "").lower(),
+        )
+        folders = named_folders
+        if None in folder_map:
+            folders.append(folder_map[None])
+
+        # 3. Assigned vs unassigned file counts
+        has_any_task_base = (
+            select(Task.id)
+            .where(Task.audio_id == base_sub.c.id, Task.type == "annotate")
+            .exists()
+        )
+        assigned_files = int(
+            self.db.execute(
+                select(func.count(base_sub.c.id)).where(
+                    or_(base_sub.c.assignee_id.is_not(None), has_any_task_base)
+                )
+            ).scalar_one()
+            or 0
+        )
+        unassigned_files = max(0, total_files - assigned_files)
+
+        # 4. Active jobs check (LIMIT 1 using ix_jobs_audio_step / ix_jobs_state)
+        has_active_jobs = (
+            self.db.execute(
+                select(Job.id)
+                .join(AudioFile, AudioFile.id == Job.audio_id)
+                .where(
+                    AudioFile.project_id == project_id,
+                    Job.state.in_(("queued", "running")),
+                )
+                .limit(1)
+            ).first()
+            is not None
+        )
+
+        # 5. Segment done / unassigned counts without loading every segment row into RAM
+        has_judgement = (
+            select(AsrJudgement.id)
+            .where(AsrJudgement.segment_id == Segment.id)
+            .exists()
+        )
+        has_human_tr = (
+            select(Transcript.id)
+            .where(Transcript.segment_id == Segment.id, Transcript.source == "human")
+            .exists()
+        )
+        raw_done_segments = int(
+            self.db.execute(
+                select(func.count(Segment.id))
+                .join(base_sub, base_sub.c.id == Segment.audio_id)
+                .where(
+                    Segment.superseded.is_(False),
+                    or_(
+                        Segment.status.in_(("accepted", "approved", "discarded", "in_review")),
+                        Segment.last_editor_id.is_not(None),
+                        has_judgement,
+                        has_human_tr,
+                    ),
+                )
+            ).scalar_one()
+            or 0
+        )
+        editing_segs = (
+            self.db.execute(
+                select(Segment)
+                .join(base_sub, base_sub.c.id == Segment.audio_id)
+                .where(Segment.superseded.is_(False), Segment.status == "editing")
+            )
+            .scalars()
+            .all()
+        )
+        rework_count = len(compute_needs_rework_ids(self.db, list(editing_segs)))
+        done_segments = max(0, raw_done_segments - rework_count)
+
+        # Compute unassigned segments via task metadata only
+        full_assigned_audio_ids: set[str] = set(
+            self.db.execute(
+                select(base_sub.c.id).where(base_sub.c.assignee_id.is_not(None))
+            )
+            .scalars()
+            .all()
+        )
+        sliced_segs_by_audio: dict[str, set[str]] = {}
+        task_meta = self.db.execute(
+            select(Task.audio_id, Task.segment_ids).where(
+                Task.project_id == project_id,
+                Task.type == "annotate",
+            )
+        ).all()
+        for t_aid, t_sids in task_meta:
+            sids = list(t_sids or [])
+            if not sids:
+                full_assigned_audio_ids.add(t_aid)
+            else:
+                sliced_segs_by_audio.setdefault(t_aid, set()).update(sids)
+
+        assigned_segments = 0
+        if full_assigned_audio_ids:
+            fa_list = list(full_assigned_audio_ids)
+            for chunk in _chunked(fa_list):
+                assigned_segments += int(
+                    self.db.execute(
+                        select(func.count(Segment.id))
+                        .join(base_sub, base_sub.c.id == Segment.audio_id)
+                        .where(
+                            Segment.superseded.is_(False),
+                            Segment.audio_id.in_(chunk),
+                        )
+                    ).scalar_one()
+                    or 0
+                )
+        partial_audio_ids = [
+            aid for aid in sliced_segs_by_audio if aid not in full_assigned_audio_ids
+        ]
+        for chunk in _chunked(partial_audio_ids):
+            rows_p = self.db.execute(
+                select(Segment.audio_id, Segment.id)
+                .join(base_sub, base_sub.c.id == Segment.audio_id)
+                .where(
+                    Segment.superseded.is_(False),
+                    Segment.audio_id.in_(chunk),
+                )
+            ).all()
+            for aid, sid in rows_p:
+                if sid in sliced_segs_by_audio.get(aid, ()):
+                    assigned_segments += 1
+
+        unassigned_segments = max(0, total_segments - assigned_segments)
+        assigned_todo_segments = max(0, total_segments - unassigned_segments - done_segments)
+
+        # 6. Filtered page count & slice
+        filtered_stmt = self._build_audio_filter_stmt(
+            project_id,
+            folder_name=folder_name,
+            status_filter=status_filter,
+            q=q,
+            assignee_id=assignee_id,
+        )
+        filtered_total = int(
+            self.db.execute(
+                select(func.count()).select_from(filtered_stmt.subquery())
+            ).scalar_one()
+            or 0
+        )
+        page_rows = list(
+            self.db.execute(
+                filtered_stmt.order_by(AudioFile.created_at.desc(), AudioFile.id.asc())
+                .offset(max(0, offset))
+                .limit(max(1, limit))
+            )
+            .scalars()
+            .all()
+        )
+        items = self._to_detail_responses(page_rows, for_user_id=assignee_id)
+
+        return AudioFilePageResponse(
+            project_id=project_id,
+            total=filtered_total,
+            offset=max(0, offset),
+            limit=max(1, limit),
+            kpis=AudioPageKpis(
+                total_files=total_files,
+                pending_files=pending_files,
+                failed_files=failed_files,
+                assigned_files=assigned_files,
+                unassigned_files=unassigned_files,
+                total_segments=total_segments,
+                done_segments=done_segments,
+                unassigned_segments=unassigned_segments,
+                assigned_todo_segments=assigned_todo_segments,
+                has_active_jobs=has_active_jobs,
+            ),
+            folders=folders,
+            items=items,
+        )
 
     def list_project_audio(
         self,

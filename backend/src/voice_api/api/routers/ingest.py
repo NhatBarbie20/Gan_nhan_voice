@@ -37,6 +37,8 @@ from voice_api.services.ingest import (
     AssignFolderRequest,
     AssignFolderResponse,
     AudioFileDetailResponse,
+    AudioFileIdsResponse,
+    AudioFilePageResponse,
     AudioNotFoundError,
     BatchDeleteAudioRequest,
     BatchDeleteAudioResponse,
@@ -103,6 +105,66 @@ def list_projects(
         }
         for p in rows
     ]
+
+
+@router.get(
+    "/projects/{project_id}/audio/page",
+    response_model=AudioFilePageResponse,
+    summary="Danh sách file audio/video phân trang server-side kèm KPI & tổng hợp thư mục",
+)
+def list_project_audio_page(
+    project_id: str,
+    folder_name: Annotated[str | None, Query()] = None,
+    status_filter: Annotated[str, Query(alias="status")] = "all",
+    q: Annotated[str | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 15,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    current_user: User = Depends(get_current_user),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+    service: IngestService = Depends(get_ingest_service),  # noqa: B008
+) -> AudioFilePageResponse:
+    role = require_project_roles(db, current_user, project_id, ALL_PROJECT_ROLES)
+    assignee_filter = None if role in ADMIN_ROLES else current_user.id
+    try:
+        return service.list_project_audio_page(
+            project_id,
+            folder_name=folder_name,
+            status_filter=status_filter,
+            q=q,
+            limit=limit,
+            offset=offset,
+            assignee_id=assignee_filter,
+        )
+    except ProjectNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get(
+    "/projects/{project_id}/audio/ids",
+    response_model=AudioFileIdsResponse,
+    summary="Trả về danh sách ID file khớp bộ lọc (phục vụ Chọn tất cả / STT xuyên trang)",
+)
+def list_project_audio_ids(
+    project_id: str,
+    folder_name: Annotated[str | None, Query()] = None,
+    status_filter: Annotated[str, Query(alias="status")] = "all",
+    q: Annotated[str | None, Query()] = None,
+    current_user: User = Depends(get_current_user),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+    service: IngestService = Depends(get_ingest_service),  # noqa: B008
+) -> AudioFileIdsResponse:
+    role = require_project_roles(db, current_user, project_id, ALL_PROJECT_ROLES)
+    assignee_filter = None if role in ADMIN_ROLES else current_user.id
+    try:
+        return service.list_project_audio_ids(
+            project_id,
+            folder_name=folder_name,
+            status_filter=status_filter,
+            q=q,
+            assignee_id=assignee_filter,
+        )
+    except ProjectNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
 @router.get(

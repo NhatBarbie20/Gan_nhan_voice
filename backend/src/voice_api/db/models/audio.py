@@ -23,6 +23,9 @@ class AudioFile(Base):
     __table_args__ = (
         Index("ix_audio_files_project_hash", "project_id", "content_hash"),
         Index("ix_audio_files_project_source_key", "project_id", "source_key"),
+        Index("ix_audio_files_status_created", "status", "created_at"),
+        Index("ix_audio_files_project_folder_created", "project_id", "folder_name", "created_at"),
+        Index("ix_audio_files_project_created", "project_id", "created_at"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=generate_id)
@@ -93,7 +96,10 @@ class FileSpeaker(Base):
 
 class Job(Base):
     __tablename__ = "jobs"
-    __table_args__ = (Index("ix_jobs_audio_step", "audio_id", "step"),)
+    __table_args__ = (
+        Index("ix_jobs_audio_step", "audio_id", "step"),
+        Index("ix_jobs_state", "state"),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=generate_id)
     audio_id: Mapped[str] = mapped_column(

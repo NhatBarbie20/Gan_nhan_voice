@@ -51,11 +51,23 @@ function entryToFile(entry: WebkitEntryLike): Promise<File | null> {
   });
 }
 
+const SCAN_YIELD_EVERY = 100;
+
+function yieldToMainThread(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 async function walkEntry(
   entry: WebkitEntryLike,
   rootFolderName: string | null,
   out: DroppedMediaItem[],
+  state: { visited: number; onProgress?: (scanned: number) => void },
 ): Promise<void> {
+  state.visited += 1;
+  if (state.visited % SCAN_YIELD_EVERY === 0) {
+    state.onProgress?.(out.length);
+    await yieldToMainThread();
+  }
   if (entry.isFile) {
     const f = await entryToFile(entry);
     if (f) {
@@ -68,17 +80,18 @@ async function walkEntry(
     const nextFolder = rootFolderName ?? (entry.name.trim() || null);
     const children = await readAllDirectoryEntries(entry);
     for (const child of children) {
-      await walkEntry(child, nextFolder, out);
+      await walkEntry(child, nextFolder, out, state);
     }
   }
 }
 
 /**
  * Extract files (and top-level folder names when dragging directories) from a drop event.
- * Falls back to `dataTransfer.files` when `webkitGetAsEntry` is unavailable.
+ * Yields periodically to the main thread so scanning very large directories stays responsive.
  */
 export async function extractFilesFromDrop(
   dataTransfer: DataTransfer,
+  options?: { onProgress?: (scanned: number) => void },
 ): Promise<DroppedMediaItem[]> {
   const items = Array.from(dataTransfer.items ?? []);
   const entries: WebkitEntryLike[] = [];
@@ -91,13 +104,17 @@ export async function extractFilesFromDrop(
   }
 
   if (entries.length === 0) {
-    return extractFilesFromInput(dataTransfer.files);
+    const picked = extractFilesFromInput(dataTransfer.files);
+    options?.onProgress?.(picked.length);
+    return picked;
   }
 
   const out: DroppedMediaItem[] = [];
+  const state = { visited: 0, onProgress: options?.onProgress };
   for (const entry of entries) {
-    await walkEntry(entry, null, out);
+    await walkEntry(entry, null, out, state);
   }
+  options?.onProgress?.(out.length);
   return out;
 }
 

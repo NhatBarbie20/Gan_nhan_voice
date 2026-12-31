@@ -75,9 +75,26 @@ def _ensure_dev_schema_columns(eng: Engine) -> None:
                 "ALTER TABLE segments ADD COLUMN audio_metrics JSON NOT NULL DEFAULT '{}'"
             )
 
-    if alter_statements:
+    index_statements: list[str] = []
+    if "audio_files" in table_names:
+        index_statements.extend(
+            [
+                "CREATE INDEX IF NOT EXISTS ix_audio_files_status_created "
+                "ON audio_files (status, created_at)",
+                "CREATE INDEX IF NOT EXISTS ix_audio_files_project_folder_created "
+                "ON audio_files (project_id, folder_name, created_at)",
+                "CREATE INDEX IF NOT EXISTS ix_audio_files_project_created "
+                "ON audio_files (project_id, created_at)",
+            ]
+        )
+    if "jobs" in table_names:
+        index_statements.append("CREATE INDEX IF NOT EXISTS ix_jobs_state ON jobs (state)")
+
+    if alter_statements or index_statements:
         with eng.begin() as conn:
             for stmt in alter_statements:
+                conn.execute(text(stmt))
+            for stmt in index_statements:
                 conn.execute(text(stmt))
 
 
